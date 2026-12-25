@@ -45,6 +45,34 @@
   .err { background:#fdecec; color:#9b1c1c; border:1px solid #f3c2c2; padding:10px 14px; border-radius:6px; margin-top:12px; }
   .hidden { display:none !important; }
   .note { font-size:12px; color:var(--muted); margin-top:8px; }
+  button.primary { background:var(--accent); color:#fff; }
+  button.primary:hover { background:#094a8c; }
+  button.danger { border-color:#b42318; color:#b42318; }
+  .badge { display:inline-block; background:#fff4d6; color:#7a5200; border:1px solid #f0d58a; border-radius:10px; padding:2px 8px; font-size:12px; }
+  body.editing header { background:#7a3e00; }
+  #editBar { background:#fff8ec; border:1px solid #f0d58a; border-radius:8px; padding:8px 12px; margin-bottom:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .badge.good { background:#e6f6ea; color:#1a6b34; border-color:#a9dcb8; cursor:pointer; }
+  .badge.bad { background:#fdecec; color:#9b1c1c; border-color:#f3c2c2; cursor:pointer; }
+  #valList { flex-basis:100%; margin:4px 0 0; font-size:12px; color:#9b1c1c; max-height:160px; overflow:auto; }
+  .corr { padding:12px 16px; }
+  .corr-bar { display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .corr-bar select { padding:7px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; max-width:620px; }
+  .corr table { margin-bottom:16px; }
+  .corr th { cursor:default; }
+  .corr tr.locked td { color:#8a91a0; background:#fafafa; }
+  .corr tr.sel td { background:var(--accent2); }
+  .corr h4 { margin:16px 0 6px; }
+  .editor { border:2px solid var(--accent); border-radius:8px; padding:12px 16px; margin-bottom:16px; background:#fbfdff; }
+  .editor h3 { margin:0 0 10px; font-size:16px; }
+  .ed-grid { display:grid; grid-template-columns:110px 1fr; gap:10px 12px; align-items:start; }
+  .ed-grid > label { font-weight:600; padding-top:7px; }
+  .ed-grid input { padding:7px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; width:min(560px,100%); }
+  .ed-grid input[type=number] { width:120px; }
+  .ed-grid select { padding:6px 8px; font:inherit; }
+  .lockmsg { font-size:12px; color:#5a6272; background:#f3f4f7; border-radius:6px; padding:8px 10px; }
+  table.preview { width:auto; min-width:600px; }
+  table.preview tr.diff td { background:#fff1c2; }
+  .ed-actions button[disabled] { opacity:.5; cursor:not-allowed; }
   @media print { header button, .toolbar, .tabs, #drop { display:none !important; } .panel { max-height:none; overflow:visible; } }
 </style>
 </head>
@@ -72,11 +100,26 @@
       <label>City <select id="fCity"><option value="">All</option></select></label>
       <label>GST <select id="fGst"><option value="">All</option><option value="b2b">With GSTIN (B2B)</option><option value="b2c">Without GSTIN (B2C)</option></select></label>
       <span style="flex:1"></span>
+      <button id="btnEdit" class="primary">✎ Correct invoices</button>
       <button id="btnCsv">Export current view (CSV)</button>
       <button onclick="window.print()">Print</button>
     </div>
 
+    <div id="editBar" class="hidden">
+      <b>Correction mode</b> — corrects <b>single-line</b> invoices. The original file and its loaded data are never changed.
+      <span class="badge" id="chgCount">0 invoices corrected</span>
+      <span class="badge" id="valStatus" title="Click for details"></span>
+      <span style="flex:1"></span>
+      <button id="btnExportJson" class="primary">⬇ Export corrected JSON</button>
+      <button id="btnDiscard" class="danger">Discard all corrections</button>
+      <button id="btnExitEdit">Exit (view original)</button>
+      <ul id="valList" class="hidden"></ul>
+    </div>
+    <datalist id="dlBuyers"></datalist>
+    <datalist id="dlProducts"></datalist>
+
     <div class="tabs" id="tabs">
+      <button data-tab="edit" class="hidden">✎ Correct invoices</button>
       <button data-tab="invoices" class="active">Invoices</button>
       <button data-tab="lines">Line items</button>
       <button data-tab="products">By product</button>
@@ -101,7 +144,11 @@
   const parseDate = s => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(s || ''); return m ? `${m[3]}-${m[2]}-${m[1]}` : (s || ''); };
   const join = (...a) => a.filter(x => x && String(x).trim()).join(', ');
 
-  let rows = [], invoices = [], tab = 'invoices', sort = {}, currentExport = null;
+  let rows = [], tab = 'invoices', sort = {}, currentExport = null;
+  // original: parsed records, deep-frozen and never modified. working: original with corrected lines swapped in.
+  let rootData = null, recKey = '', fileName = '', original = [], working = [], editMode = false;
+  const deepFreeze = o => { if (o && typeof o === 'object') { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
+  const clone = o => JSON.parse(JSON.stringify(o));
 
   // ---------- loading ----------
   const drop = $('#drop'), fileIn = $('#file');
@@ -134,13 +181,25 @@
     catch (e) { return showErr(`Could not parse "${name}" as JSON: ${e.message}`); }
     const rec = findRecords(data);
     if (!rec || !rec.list.length) return showErr('No list of records found in the JSON.');
-    rows = rec.list.map(normalize);
-    invoices = groupInvoices(rows);
-    $('#hdrMeta').textContent = `${name} · ${rec.key} · ${rows.length} lines · ${invoices.length} invoices`;
+    rootData = deepFreeze(data); recKey = rec.key; fileName = name; original = rec.list;
+    edits = {}; draft = null; selProduct = '';
+    buildMasters();
+    const restored = restoreEdits();
+    rebuildWorking();
+    setEditMode(false);
     drop.classList.add('hidden'); $('#app').classList.remove('hidden'); $('#btnLoadOther').classList.remove('hidden');
-    fillFilters(); render();
+    if (restored) showErr(`Restored ${countChanges()} pending correction(s) for "${name}" from your last session. Click "✎ Correct invoices" to see them, or "Discard all corrections" there to start over.`, true);
   }
-  function showErr(m) { const e = $('#error'); e.textContent = m; e.classList.remove('hidden'); }
+  function showErr(m, info) { const e = $('#error'); e.textContent = m; e.classList.remove('hidden');
+    e.style.cssText = info ? 'background:#eef5fd;color:#0b3d73;border-color:#bcd5f0' : ''; }
+
+  function currentRecords() { return editMode ? working : original; }
+  function rebuildRows() { rows = currentRecords().map((r, i) => ({ ...normalize(r), idx: i })); }
+  function refresh() {
+    rebuildRows(); fillFilters(); render();
+    const nInv = new Set(rows.map(r => r.doc)).size;
+    $('#hdrMeta').textContent = `${fileName} · ${recKey} · ${rows.length} lines · ${nInv} invoices · ${editMode ? 'EDITED COPY' : 'original'}`;
+  }
 
   function normalize(r) {
     const cgst = num(r.CGST_VALUE), sgst = num(r.SGST_VALUE), igst = num(r.IGST_VALUE), ut = num(r.UTGST_VALUE), cess = num(r.CESS_VALUE);
@@ -175,9 +234,11 @@
   }
 
   function fillFilters() {
+    const keep = ['#fDate', '#fCity'].map(s => $(s).value);
     const opts = (sel, vals) => { sel.length = 1; [...new Set(vals)].filter(Boolean).sort().forEach(v => sel.add(new Option(v, v))); };
     $('#fDate').innerHTML = '<option value="">All</option>' + [...new Set(rows.map(r => r.date))].sort((a, b) => parseDate(a).localeCompare(parseDate(b))).map(d => `<option>${esc(d)}</option>`).join('');
     opts($('#fCity'), rows.map(r => r.city));
+    ['#fDate', '#fCity'].forEach((s, i) => { const sel = $(s); sel.value = keep[i]; if (sel.value !== keep[i]) sel.value = ''; });
   }
 
   // ---------- filtering ----------
@@ -195,7 +256,16 @@
     document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('active', x === b)); render(); };
 
   function render() {
-    const fr = filteredRows(), inv = groupInvoices(fr);
+    const fr = filteredRows();
+    renderCards(fr);
+    const inv = groupInvoices(fr);
+    const views = { edit: () => viewEdit(fr), invoices: () => viewInvoices(inv), lines: () => viewLines(fr), products: () => viewProducts(fr),
+                    parties: () => viewParties(inv), hsn: () => viewHsn(fr), raw: () => viewRaw(fr) };
+    views[tab]();
+  }
+
+  function renderCards(fr) {
+    const inv = groupInvoices(fr);
     const sum = k => fr.reduce((a, r) => a + r[k], 0);
     const grand = inv.reduce((a, i) => a + i.grand, 0);
     $('#cards').innerHTML = [
@@ -204,10 +274,6 @@
       ['CGST', money(sum('cgst'))], ['SGST', money(sum('sgst'))], ['IGST', money(sum('igst'))],
       ['Total tax', money(sum('tax'))], ['Grand total', money(grand)],
     ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
-
-    const views = { invoices: () => viewInvoices(inv), lines: () => viewLines(fr), products: () => viewProducts(fr),
-                    parties: () => viewParties(inv), hsn: () => viewHsn(fr), raw: () => viewRaw(fr) };
-    views[tab]();
   }
 
   // Generic sortable table. cols: {key, label, num?, fmt?, get?}
@@ -321,6 +387,284 @@
     const keys = [...new Set(fr.flatMap(r => Object.keys(r.raw)))];
     table('raw', keys.map(k => ({ key: k, label: k, get: r => r.raw[k] ?? '' })), fr);
   }
+
+  // ---------- restricted correction mode ----------
+  // Only single-line invoices can be corrected, and only three things: bill-to party, product, quantity.
+  // Price, HSN, UOM and GST rates come from the original JSON; totals, taxes and round-off are recalculated.
+  const PARTY_F = ['PARTY_CODE', 'PARTY_NAME', 'ADD_1', 'ADD_2', 'ADD_3', 'CITY', 'STATE', 'PINCODE', 'GSTN'];
+  const PRODUCT_F = ['PRODUCT_CODE', 'PRODUCT_DESCRIPTION', 'HSN_CODE', 'UOM', 'TAX_RATE', 'CGST_RATE', 'SGST_RATE', 'IGST_RATE', 'UTGST_RATE', 'CESS_RATE'];
+  const TAXES = ['CGST', 'SGST', 'IGST', 'UTGST', 'CESS'];
+  const BLOCKERS = ['DISCOUNT_PERCENTAGE', 'CASH_DISCOUNT_PERCENT', 'CASH_DISCOUNT_VALUE', 'TCS_PERCENT', 'TCS_VALUE'];
+  const PREVIEW_F = ['BUYER_PARTY_CODE', 'BUYER_PARTY_NAME', 'BUYER_ADD_1', 'BUYER_CITY', 'BUYER_PINCODE', 'BUYER_GSTN', 'CON_PARTY_CODE', 'CON_PARTY_NAME',
+    'PRODUCT_CODE', 'PRODUCT_DESCRIPTION', 'HSN_CODE', 'UOM', 'QTY', 'RATE', 'TOTAL', 'TAX_RATE', 'CGST_VALUE', 'SGST_VALUE', 'IGST_VALUE',
+    'TAXABLE_VALUE', 'TOTAL_VALUE', 'ROUND_OFF'];
+
+  let buyers = new Map(), products = new Map(), invoiceLines = new Map(), edits = {};
+  let selProduct = '', onlySingle = false, draft = null;
+  const storeKey = () => `erm-corrections:${fileName}:${original.length}`;
+  const buyerLabel = b => `${b.code} — ${b.f.PARTY_NAME}, ${b.f.CITY}${b.f.GSTN ? ' · GSTIN ' + b.f.GSTN : ''}`;
+  const productLabel = p => `${p.code} — ${p.f.PRODUCT_DESCRIPTION}`;
+  const codeOf = s => String(s || '').split(' — ')[0].trim();
+
+  // Masters are built from the ORIGINAL data only, so every value used in a correction exists in the source JSON.
+  function buildMasters() {
+    buyers = new Map(); products = new Map(); invoiceLines = new Map();
+    original.forEach((r, i) => {
+      if (!invoiceLines.has(r.DOCUMENT_NUMBER)) invoiceLines.set(r.DOCUMENT_NUMBER, []);
+      invoiceLines.get(r.DOCUMENT_NUMBER).push(i);
+      if (r.BUYER_PARTY_CODE && !buyers.has(r.BUYER_PARTY_CODE))
+        buyers.set(r.BUYER_PARTY_CODE, { code: r.BUYER_PARTY_CODE, f: Object.fromEntries(PARTY_F.map(f => [f, r['BUYER_' + f] ?? ''])) });
+      if (!r.PRODUCT_CODE) return;
+      if (!products.has(r.PRODUCT_CODE)) products.set(r.PRODUCT_CODE, { code: r.PRODUCT_CODE, f: Object.fromEntries(PRODUCT_F.map(f => [f, r[f] ?? ''])), rates: new Map() });
+      const rates = products.get(r.PRODUCT_CODE).rates;
+      if (!rates.has(r.RATE)) rates.set(r.RATE, { rate: r.RATE, docs: [], last: i });
+      const rt = rates.get(r.RATE); rt.docs.push(r.DOCUMENT_NUMBER); rt.last = i;
+    });
+    const sortBy = (m, lbl) => [...m.values()].sort((a, b) => lbl(a).localeCompare(lbl(b)));
+    $('#dlBuyers').innerHTML = sortBy(buyers, b => b.f.PARTY_NAME).map(b => `<option value="${esc(buyerLabel(b))}">`).join('');
+    $('#dlProducts').innerHTML = sortBy(products, p => p.f.PRODUCT_DESCRIPTION).map(p => `<option value="${esc(productLabel(p))}">`).join('');
+  }
+  // Most-used original price first; ties go to the most recent invoice.
+  const ratesOf = code => [...products.get(code).rates.values()].sort((a, b) => b.docs.length - a.docs.length || b.last - a.last);
+
+  // Why a given original line's invoice cannot be corrected ('' = it can).
+  function lockReason(i) {
+    const lines = invoiceLines.get(original[i].DOCUMENT_NUMBER);
+    if (lines.length > 1) return `Locked: invoice has ${lines.length} line items`;
+    const b = BLOCKERS.find(f => num(original[i][f]) !== 0);
+    if (b) return `Locked: ${b} is non-zero (its effect on totals can't be verified from this export)`;
+    return '';
+  }
+
+  // Builds the corrected line: original line + chosen buyer + chosen product (price/tax from original JSON) + qty, then recalculates.
+  function buildLine(i, e) {
+    const o = original[i], d = clone(o), b = buyers.get(e.buyer), p = products.get(e.product);
+    const conMirrorsBuyer = PARTY_F.every(f => (o['CON_' + f] ?? '') === (o['BUYER_' + f] ?? ''));
+    for (const f of PARTY_F) {
+      if ('BUYER_' + f in d) d['BUYER_' + f] = b.f[f];
+      if (conMirrorsBuyer && 'CON_' + f in d) d['CON_' + f] = b.f[f];
+    }
+    for (const f of PRODUCT_F) if (f in d) d[f] = p.f[f];
+    d.RATE = e.rate;
+    d.QTY = String(e.qty);
+    const totalP = e.qty * Math.round(num(d.RATE) * 100);   // integer paise: no float drift
+    let taxP = 0;
+    for (const t of TAXES) {
+      if (!(t + '_VALUE' in d)) continue;
+      const v = Math.round(totalP * num(d[t + '_RATE']) / 100 + 1e-7);  // half-up to the paisa (matches the ERM)
+      d[t + '_VALUE'] = (v / 100).toFixed(2); taxP += v;
+    }
+    d.TOTAL = (totalP / 100).toFixed(2);
+    d.TAXABLE_VALUE = (taxP / 100).toFixed(2);   // in this export TAXABLE_VALUE holds the tax amount
+    d.TOTAL_VALUE = ((totalP + taxP) / 100).toFixed(2);
+    const gross = totalP + taxP;
+    d.ROUND_OFF = ((Math.round(gross / 100) * 100 - gross) / 100).toFixed(2);
+    return d;
+  }
+
+  function rebuildWorking() { working = original.map((r, i) => edits[i] ? buildLine(i, edits[i]) : r); }
+  const countChanges = () => Object.keys(edits).length;
+  const invoiceTotal = list => list.reduce((a, d) => a + num(d.TOTAL_VALUE) + num(d.ROUND_OFF) + num(d.TCS_VALUE), 0);
+
+  // Independent coherence check over the whole dataset (also run on the original as a baseline).
+  function checkCoherence(recs) {
+    const issues = [], p2 = v => Math.round(num(v) * 100);
+    const inv = new Map();
+    recs.forEach(d => { if (!inv.has(d.DOCUMENT_NUMBER)) inv.set(d.DOCUMENT_NUMBER, []); inv.get(d.DOCUMENT_NUMBER).push(d); });
+    for (const d of recs) {
+      const at = `${d.DOCUMENT_NUMBER} line ${d.Sr_NO}`;
+      const totalP = Math.round(num(d.QTY) * p2(d.RATE));
+      if (p2(d.TOTAL) !== totalP) issues.push(`${at}: TOTAL ${d.TOTAL} ≠ QTY × RATE`);
+      let taxP = 0;
+      for (const t of TAXES) { const v = p2(d[t + '_VALUE']); taxP += v;
+        if (Math.abs(v - totalP * num(d[t + '_RATE']) / 100) > 0.5 + 1e-6) issues.push(`${at}: ${t}_VALUE ${d[t + '_VALUE']} ≠ TOTAL × ${t}_RATE`); }
+      if (p2(d.TAXABLE_VALUE) !== taxP) issues.push(`${at}: TAXABLE_VALUE ≠ sum of taxes`);
+      if (p2(d.TOTAL_VALUE) !== p2(d.TOTAL) + p2(d.TAXABLE_VALUE)) issues.push(`${at}: TOTAL_VALUE ≠ TOTAL + tax`);
+      if (Math.abs(num(d.TAX_RATE) - num(d.CGST_RATE) - num(d.SGST_RATE) - num(d.IGST_RATE) - num(d.UTGST_RATE)) > 1e-9) issues.push(`${at}: TAX_RATE ≠ sum of GST rates`);
+      const b = buyers.get(d.BUYER_PARTY_CODE);
+      if (!b) issues.push(`${at}: buyer ${d.BUYER_PARTY_CODE} not in original data`);
+      else if (PARTY_F.some(f => (d['BUYER_' + f] ?? '') !== b.f[f])) issues.push(`${at}: buyer ${d.BUYER_PARTY_CODE} details differ from the original party record`);
+      const p = products.get(d.PRODUCT_CODE);
+      if (!p) issues.push(`${at}: product ${d.PRODUCT_CODE} not in original data`);
+      else {
+        if (['PRODUCT_DESCRIPTION', 'HSN_CODE', 'UOM', 'TAX_RATE', 'CGST_RATE', 'SGST_RATE', 'IGST_RATE'].some(f => (d[f] ?? '') !== p.f[f])) issues.push(`${at}: product ${d.PRODUCT_CODE} details differ from the original product record`);
+        if (!p.rates.has(d.RATE)) issues.push(`${at}: RATE ${d.RATE} was never used for ${d.PRODUCT_CODE} in the original`);
+      }
+    }
+    for (const [doc, lines] of inv) {
+      const gross = lines.reduce((a, d) => a + p2(d.TOTAL_VALUE), 0), ro = lines.reduce((a, d) => a + p2(d.ROUND_OFF), 0);
+      if ((gross + ro) % 100 !== 0 || Math.abs(ro) > 50) issues.push(`${doc}: ROUND_OFF doesn't round the invoice to the nearest rupee`);
+      for (const f of ['DOCUMENT_DATE', 'MasterID', ...PARTY_F.map(f => 'BUYER_' + f)])
+        if (new Set(lines.map(d => d[f])).size > 1) issues.push(`${doc}: ${f} differs between its lines`);
+    }
+    return issues;
+  }
+
+  function saveEdits() {
+    const n = countChanges();
+    $('#chgCount').textContent = `${n} invoice${n === 1 ? '' : 's'} corrected`;
+    $('#btnEdit').textContent = n ? `✎ Correct invoices (${n} pending)` : '✎ Correct invoices';
+    try { n ? localStorage.setItem(storeKey(), JSON.stringify(edits)) : localStorage.removeItem(storeKey()); } catch { /* storage blocked: corrections stay in memory */ }
+    showIssues();
+  }
+  function showIssues() {
+    const issues = checkCoherence(working), el = $('#valStatus');
+    el.textContent = issues.length ? `⚠ ${issues.length} coherence issue${issues.length > 1 ? 's' : ''}` : `✓ All ${invoiceLines.size} invoices coherent`;
+    el.className = 'badge ' + (issues.length ? 'bad' : 'good');
+    $('#valList').innerHTML = issues.map(i => `<li>${esc(i)}</li>`).join('');
+    return issues;
+  }
+  $('#valStatus').onclick = () => $('#valList').classList.toggle('hidden');
+
+  function restoreEdits() {
+    try {
+      const s = JSON.parse(localStorage.getItem(storeKey()) || 'null'); if (!s) return false;
+      for (const [i, e] of Object.entries(s))
+        if (original[i] && !lockReason(+i) && buyers.has(e.buyer) && products.has(e.product) && products.get(e.product).rates.has(e.rate) && e.qty >= 1) edits[i] = e;
+      return countChanges() > 0;
+    } catch { return false; }
+  }
+
+  function setEditMode(on) {
+    editMode = on; draft = null;
+    document.body.classList.toggle('editing', on);
+    $('#editBar').classList.toggle('hidden', !on);
+    $('#btnEdit').classList.toggle('hidden', on);
+    $('[data-tab=edit]').classList.toggle('hidden', !on);
+    if (on) tab = 'edit'; else if (tab === 'edit') tab = 'invoices';
+    document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('active', x.dataset.tab === tab));
+    saveEdits(); refresh();
+  }
+  $('#btnEdit').onclick = () => { $('#error').classList.add('hidden'); setEditMode(true); };
+  $('#btnExitEdit').onclick = () => setEditMode(false);
+  $('#btnDiscard').onclick = () => {
+    if (!confirm('Discard ALL corrections and go back to the original data?')) return;
+    edits = {}; draft = null; rebuildWorking(); saveEdits(); refresh();
+  };
+  function commit() { rebuildWorking(); saveEdits(); refresh(); }
+
+  // ---- correction tab ----
+  function viewEdit() {
+    const counts = new Map();
+    working.forEach((d, i) => { const c = counts.get(d.PRODUCT_CODE) || { inv: new Set(), single: new Set() };
+      c.inv.add(d.DOCUMENT_NUMBER); if (invoiceLines.get(d.DOCUMENT_NUMBER).length === 1) c.single.add(d.DOCUMENT_NUMBER); counts.set(d.PRODUCT_CODE, c); });
+    const prodOpts = [...counts.keys()].map(code => ({ code, desc: working.find(d => d.PRODUCT_CODE === code).PRODUCT_DESCRIPTION, ...counts.get(code) }))
+      .sort((a, b) => a.desc.localeCompare(b.desc));
+
+    let list = '';
+    if (selProduct) {
+      const docs = [...invoiceLines.keys()].filter(doc => invoiceLines.get(doc).some(i => working[i].PRODUCT_CODE === selProduct))
+        .filter(doc => !onlySingle || invoiceLines.get(doc).length === 1);
+      list = `<table><thead><tr><th>Invoice #</th><th>Date</th><th>Bill to</th><th class="num">Items</th><th class="num">Qty of item</th><th class="num">Invoice total</th><th>Status</th><th></th></tr></thead><tbody>
+        ${docs.map(doc => { const idx = invoiceLines.get(doc), lines = idx.map(i => working[i]), d = lines[0], why = lockReason(idx[0]);
+          const ed = idx.length === 1 && edits[idx[0]];
+          return `<tr class="${why ? 'locked' : ''}${draft && draft.i === idx[0] ? ' sel' : ''}"><td>${esc(doc)}</td><td>${esc(d.DOCUMENT_DATE)}</td><td>${esc(d.BUYER_PARTY_NAME)} <span class="muted">(${esc(d.BUYER_PARTY_CODE)})</span></td>
+            <td class="num">${idx.length}</td><td class="num">${lines.filter(l => l.PRODUCT_CODE === selProduct).reduce((a, l) => a + num(l.QTY), 0)}</td>
+            <td class="num">${money(invoiceTotal(lines))}</td>
+            <td>${why ? `<span class="muted">🔒 ${esc(why)}</span>` : ed ? '<span class="badge">Corrected</span>' : 'Editable'}</td>
+            <td>${why ? '' : `<button data-act="open" data-i="${idx[0]}">${ed ? 'Change' : 'Edit'}</button>${ed ? ` <button data-act="revert" data-i="${idx[0]}">Revert</button>` : ''}`}</td></tr>`; }).join('')
+          || `<tr><td colspan="8" class="muted">No invoices match.</td></tr>`}</tbody></table>`;
+    }
+
+    const corrected = Object.keys(edits).map(Number).sort((a, b) => a - b);
+    $('#panel').innerHTML = `<div class="corr">
+      <div class="corr-bar">
+        <label><b>Product</b> <select id="selProd"><option value="">— Select a product —</option>
+          ${prodOpts.map(p => `<option value="${esc(p.code)}"${p.code === selProduct ? ' selected' : ''}>${esc(p.desc)} (${esc(p.code)}) — ${p.inv.size} invoice${p.inv.size > 1 ? 's' : ''}, ${p.single.size} single-item</option>`).join('')}
+        </select></label>
+        <label><input type="checkbox" id="onlySingle"${onlySingle ? ' checked' : ''}> Only invoices where this is the only item</label>
+      </div>
+      ${draft ? editorHtml() : ''}
+      ${selProduct ? list : '<p class="muted">Select a product to see the invoices that contain it.</p>'}
+      ${corrected.length ? `<h4>Corrections so far (${corrected.length})</h4><table><thead><tr><th>Invoice #</th><th>What changed</th><th class="num">Total before</th><th class="num">Total after</th><th></th></tr></thead><tbody>
+        ${corrected.map(i => { const o = original[i], d = working[i];
+          const what = [o.BUYER_PARTY_CODE !== d.BUYER_PARTY_CODE && `Bill to: ${o.BUYER_PARTY_NAME} → ${d.BUYER_PARTY_NAME}`,
+            o.PRODUCT_CODE !== d.PRODUCT_CODE && `Product: ${o.PRODUCT_DESCRIPTION} → ${d.PRODUCT_DESCRIPTION}`,
+            o.QTY !== d.QTY && `Qty: ${o.QTY} → ${d.QTY}`, o.RATE !== d.RATE && `Rate: ${o.RATE} → ${d.RATE}`].filter(Boolean).join(' · ') || 'No effective change';
+          return `<tr><td>${esc(o.DOCUMENT_NUMBER)}</td><td style="white-space:normal">${esc(what)}</td><td class="num">${money(invoiceTotal([o]))}</td><td class="num">${money(invoiceTotal([d]))}</td>
+            <td><button data-act="open" data-i="${i}">Change</button> <button data-act="revert" data-i="${i}">Revert</button></td></tr>`; }).join('')}</tbody></table>` : ''}
+    </div>`;
+    currentExport = null;
+    $('#selProd').onchange = e => { selProduct = e.target.value; render(); };
+    $('#onlySingle').onchange = e => { onlySingle = e.target.checked; render(); };
+    if (draft) wireEditor();
+  }
+
+  function editorHtml() {
+    const o = original[draft.i], p = products.get(draft.product), b = buyers.get(draft.buyer);
+    const rates = p ? ratesOf(draft.product) : [];
+    const rateInfo = !p ? '' : draft.product === o.PRODUCT_CODE
+      ? `₹${esc(o.RATE)} <span class="muted">(this invoice's original price)</span>`
+      : rates.length === 1 ? `₹${esc(rates[0].rate)} <span class="muted">(from original ${esc(rates[0].docs.join(', '))})</span>`
+      : `<select id="edRate">${rates.map(r => `<option value="${esc(r.rate)}"${r.rate === draft.rate ? ' selected' : ''}>₹${esc(r.rate)} — used in ${esc(r.docs.join(', '))}</option>`).join('')}</select>
+         <span class="muted">This product has ${rates.length} different prices in the original; pick the right one.</span>`;
+    const errs = [!b && 'Pick a bill-to party from the list (only parties in the original data are allowed).',
+      !p && 'Pick a product from the list (only products in the original data are allowed).',
+      !(Number.isInteger(draft.qty) && draft.qty >= 1) && 'Quantity must be a whole number of 1 or more.'].filter(Boolean);
+    let preview = '';
+    if (!errs.length) {
+      const d = buildLine(draft.i, draft);
+      preview = `<table class="preview"><thead><tr><th>Field</th><th>Original</th><th>Corrected</th></tr></thead><tbody>
+        ${PREVIEW_F.filter(f => f in o).map(f => `<tr class="${(o[f] ?? '') !== (d[f] ?? '') ? 'diff' : ''}"><td>${f}</td><td>${esc(o[f])}</td><td>${esc(d[f])}</td></tr>`).join('')}
+        <tr class="${invoiceTotal([o]) !== invoiceTotal([d]) ? 'diff' : ''}"><td><b>Invoice total</b></td><td><b>${money(invoiceTotal([o]))}</b></td><td><b>${money(invoiceTotal([d]))}</b></td></tr></tbody></table>`;
+    }
+    return `<div class="editor">
+      <h3>Correcting ${esc(o.DOCUMENT_NUMBER)} <span class="muted" style="font-weight:normal">dated ${esc(o.DOCUMENT_DATE)} · line ${esc(o.Sr_NO)}</span></h3>
+      <div class="ed-grid">
+        <label>1. Bill to</label><div><input id="edBuyer" list="dlBuyers" value="${esc(b ? buyerLabel(b) : draft.buyerText)}" placeholder="Type a name, code or city…">
+          ${b ? `<div class="muted">${esc([b.f.ADD_1, b.f.ADD_2, b.f.ADD_3, b.f.CITY, b.f.STATE, b.f.PINCODE].filter(Boolean).join(', '))}</div>` : ''}</div>
+        <label>2. Product</label><div><input id="edProduct" list="dlProducts" value="${esc(p ? productLabel(p) : draft.productText)}" placeholder="Type a product name or code…">
+          ${p ? `<div class="muted">HSN ${esc(p.f.HSN_CODE)} · ${esc(p.f.UOM)} · GST ${esc(p.f.TAX_RATE)}% (CGST ${esc(p.f.CGST_RATE)} + SGST ${esc(p.f.SGST_RATE)}${num(p.f.IGST_RATE) ? ' / IGST ' + esc(p.f.IGST_RATE) : ''})</div>` : ''}</div>
+        <label>3. Quantity</label><div><input id="edQty" type="number" min="1" step="1" value="${esc(draft.qtyText)}"></div>
+        <label class="muted">Price</label><div>${rateInfo}</div>
+      </div>
+      <p class="lockmsg">🔒 <b>Not editable:</b> invoice number, date, MasterID, godown and all other header fields stay as in the original.
+        Price, HSN, UOM and GST rates come from the original JSON for the chosen product. TOTAL, CGST/SGST/IGST values, TAXABLE_VALUE, TOTAL_VALUE and ROUND_OFF are recalculated.
+        Consignee (ship-to) follows the bill-to party, as it does in every row of the original.</p>
+      ${errs.length ? `<div class="err">${errs.map(esc).join('<br>')}</div>` : preview}
+      <div class="ed-actions"><button id="edApply" class="primary"${errs.length ? ' disabled' : ''}>Apply correction</button> <button id="edCancel">Cancel</button></div>
+    </div>`;
+  }
+
+  function wireEditor() {
+    const keepFocus = (id, fn) => $(id).addEventListener('change', e => { fn(e.target.value); render(); });
+    keepFocus('#edBuyer', v => { const c = codeOf(v); draft.buyerText = v; draft.buyer = buyers.has(c) ? c : ''; });
+    keepFocus('#edProduct', v => { const c = codeOf(v); draft.productText = v; draft.product = products.has(c) ? c : '';
+      if (draft.product) draft.rate = draft.product === original[draft.i].PRODUCT_CODE ? original[draft.i].RATE : ratesOf(draft.product)[0].rate; });
+    keepFocus('#edQty', v => { draft.qtyText = v; draft.qty = /^\d+$/.test(v.trim()) ? +v : NaN; });
+    $('#edRate')?.addEventListener('change', e => { draft.rate = e.target.value; render(); });
+    $('#edCancel').onclick = () => { draft = null; render(); };
+    $('#edApply').onclick = () => {
+      const { i, buyer, product, rate, qty } = draft, o = original[i];
+      if (buyer === o.BUYER_PARTY_CODE && product === o.PRODUCT_CODE && rate === o.RATE && String(qty) === o.QTY) delete edits[i];
+      else edits[i] = { buyer, product, rate, qty };
+      draft = null; commit();
+    };
+  }
+
+  $('#panel').addEventListener('click', e => {
+    if (tab !== 'edit') return;
+    const btn = e.target.closest('button[data-act]'); if (!btn) return;
+    const i = +btn.dataset.i;
+    if (btn.dataset.act === 'open') {
+      const d = working[i];
+      draft = { i, buyer: d.BUYER_PARTY_CODE, product: d.PRODUCT_CODE, rate: d.RATE, qty: num(d.QTY), qtyText: d.QTY, buyerText: '', productText: '' };
+      render(); $('#panel').scrollTop = 0;
+    } else if (btn.dataset.act === 'revert') {
+      if (!confirm(`Revert ${original[i].DOCUMENT_NUMBER} to the original?`)) return;
+      delete edits[i]; if (draft && draft.i === i) draft = null; commit();
+    }
+  });
+
+  $('#btnExportJson').onclick = () => {
+    const issues = showIssues();
+    if (issues.length) { alert(`Export blocked — ${issues.length} coherence issue(s):\n\n• ${issues.slice(0, 10).join('\n• ')}`); return; }
+    const out = Array.isArray(rootData) ? working : { ...rootData, [recKey]: working };
+    const m = /^(.*?)(\.[^.]+)?$/.exec(fileName);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'text/plain' }));
+    a.download = `${m[1]}_corrected${m[2] || '.txt'}`; a.click(); URL.revokeObjectURL(a.href);
+  };
 
   // ---------- CSV export ----------
   $('#btnCsv').onclick = () => {
