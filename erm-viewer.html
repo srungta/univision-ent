@@ -61,6 +61,10 @@
   .corr th { cursor:default; }
   .corr tr.locked td { color:#8a91a0; background:#fafafa; }
   .corr tr.sel td { background:var(--accent2); }
+.bulk-bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:6px 0 8px; }
+.bulk-bar button[disabled] { opacity:.5; cursor:default; }
+.corr td input.pick, .corr th input#pickAll { width:16px; height:16px; cursor:pointer; }
+table.preview .was { color:#999; text-decoration:line-through; }
   .corr h4 { margin:16px 0 6px; }
   .editor { border:2px solid var(--accent); border-radius:8px; padding:12px 16px; margin-bottom:16px; background:#fbfdff; }
   .editor h3 { margin:0 0 10px; font-size:16px; }
@@ -182,7 +186,7 @@
     const rec = findRecords(data);
     if (!rec || !rec.list.length) return showErr('No list of records found in the JSON.');
     rootData = deepFreeze(data); recKey = rec.key; fileName = name; original = rec.list;
-    edits = {}; draft = null; selProduct = '';
+    edits = {}; draft = null; selected = new Set(); selProduct = '';
     buildMasters();
     const restored = restoreEdits();
     rebuildWorking();
@@ -400,7 +404,7 @@
     'TAXABLE_VALUE', 'TOTAL_VALUE', 'ROUND_OFF'];
 
   let buyers = new Map(), products = new Map(), invoiceLines = new Map(), edits = {};
-  let selProduct = '', onlySingle = false, draft = null;
+  let selProduct = '', onlySingle = false, draft = null, selected = new Set();
   const storeKey = () => `erm-corrections:${fileName}:${original.length}`;
   const buyerLabel = b => `${b.code} — ${b.f.PARTY_NAME}, ${b.f.CITY}${b.f.GSTN ? ' · GSTIN ' + b.f.GSTN : ''}`;
   const productLabel = p => `${p.code} — ${p.f.PRODUCT_DESCRIPTION}`;
@@ -526,7 +530,7 @@
   }
 
   function setEditMode(on) {
-    editMode = on; draft = null;
+    editMode = on; draft = null; selected.clear();
     document.body.classList.toggle('editing', on);
     $('#editBar').classList.toggle('hidden', !on);
     $('#btnEdit').classList.toggle('hidden', on);
@@ -539,14 +543,38 @@
   $('#btnExitEdit').onclick = () => setEditMode(false);
   $('#btnDiscard').onclick = () => {
     if (!confirm('Discard ALL corrections and go back to the original data?')) return;
-    edits = {}; draft = null; rebuildWorking(); saveEdits(); refresh();
+    edits = {}; draft = null; selected.clear(); rebuildWorking(); saveEdits(); refresh();
   };
   function commit() { rebuildWorking(); saveEdits(); refresh(); }
 
   // ---- correction tab ----
+  // draft = { targets: [line indexes], multi, buyer, buyerText, product, productText, rate, qty, qtyText }
+  // In bulk (multi) mode a blank field means "keep each invoice's current value".
+
+  const isEditable = i => !lockReason(i);
+  function resolveEdit(i) {
+    const cur = working[i], o = original[i];
+    return {
+      buyer: draft.buyer || cur.BUYER_PARTY_CODE,
+      product: draft.product || cur.PRODUCT_CODE,
+      // an invoice moved back to its own original product always gets its own original price
+      rate: draft.product ? (draft.product === o.PRODUCT_CODE ? o.RATE : draft.rate) : cur.RATE,
+      qty: draft.qty ?? num(cur.QTY),
+    };
+  }
+  function draftErrors() {
+    const { multi } = draft, blank = s => !String(s ?? '').trim();
+    return [
+      (multi ? !blank(draft.buyerText) && !draft.buyer : !draft.buyer) && 'Pick a bill-to party from the list (only parties in the original data are allowed).',
+      (multi ? !blank(draft.productText) && !draft.product : !draft.product) && 'Pick a product from the list (only products in the original data are allowed).',
+      (multi ? draft.qty !== null && !(Number.isInteger(draft.qty) && draft.qty >= 1) : !(Number.isInteger(draft.qty) && draft.qty >= 1)) && 'Quantity must be a whole number of 1 or more.',
+      multi && !draft.buyer && !draft.product && draft.qty === null && blank(draft.buyerText) && blank(draft.productText) && 'Choose at least one thing to change.',
+    ].filter(Boolean);
+  }
+
   function viewEdit() {
     const counts = new Map();
-    working.forEach((d, i) => { const c = counts.get(d.PRODUCT_CODE) || { inv: new Set(), single: new Set() };
+    working.forEach(d => { const c = counts.get(d.PRODUCT_CODE) || { inv: new Set(), single: new Set() };
       c.inv.add(d.DOCUMENT_NUMBER); if (invoiceLines.get(d.DOCUMENT_NUMBER).length === 1) c.single.add(d.DOCUMENT_NUMBER); counts.set(d.PRODUCT_CODE, c); });
     const prodOpts = [...counts.keys()].map(code => ({ code, desc: working.find(d => d.PRODUCT_CODE === code).PRODUCT_DESCRIPTION, ...counts.get(code) }))
       .sort((a, b) => a.desc.localeCompare(b.desc));
@@ -555,15 +583,28 @@
     if (selProduct) {
       const docs = [...invoiceLines.keys()].filter(doc => invoiceLines.get(doc).some(i => working[i].PRODUCT_CODE === selProduct))
         .filter(doc => !onlySingle || invoiceLines.get(doc).length === 1);
-      list = `<table><thead><tr><th>Invoice #</th><th>Date</th><th>Bill to</th><th class="num">Items</th><th class="num">Qty of item</th><th class="num">Invoice total</th><th>Status</th><th></th></tr></thead><tbody>
+      const editable = docs.map(doc => invoiceLines.get(doc)[0]).filter((i, n) => invoiceLines.get(docs[n]).length === 1 && isEditable(i));
+      selected = new Set([...selected].filter(i => editable.includes(i)));   // selection only ever holds visible, editable invoices
+      const allOn = editable.length > 0 && editable.every(i => selected.has(i));
+      const inDraft = new Set(draft ? draft.targets : []);
+      list = `<div class="bulk-bar">
+          <b>${selected.size}</b> of ${editable.length} editable invoice${editable.length === 1 ? '' : 's'} selected
+          <button data-act="bulk" class="primary"${selected.size ? '' : ' disabled'}>✎ Edit selected (${selected.size})</button>
+          <button data-act="clearSel"${selected.size ? '' : ' disabled'}>Clear selection</button>
+          <span class="muted">Tip: tick "Only invoices where this is the only item", then use the header checkbox to select them all.</span>
+        </div>
+        <table><thead><tr><th><input type="checkbox" id="pickAll" title="Select all editable invoices in this list"${allOn ? ' checked' : ''}${editable.length ? '' : ' disabled'}></th>
+          <th>Invoice #</th><th>Date</th><th>Bill to</th><th class="num">Items</th><th class="num">Qty of item</th><th class="num">Invoice total</th><th>Status</th><th></th></tr></thead><tbody>
         ${docs.map(doc => { const idx = invoiceLines.get(doc), lines = idx.map(i => working[i]), d = lines[0], why = lockReason(idx[0]);
-          const ed = idx.length === 1 && edits[idx[0]];
-          return `<tr class="${why ? 'locked' : ''}${draft && draft.i === idx[0] ? ' sel' : ''}"><td>${esc(doc)}</td><td>${esc(d.DOCUMENT_DATE)}</td><td>${esc(d.BUYER_PARTY_NAME)} <span class="muted">(${esc(d.BUYER_PARTY_CODE)})</span></td>
+          const i = idx[0], ed = idx.length === 1 && edits[i];
+          return `<tr class="${why ? 'locked' : ''}${inDraft.has(i) ? ' sel' : ''}">
+            <td>${why ? '' : `<input type="checkbox" class="pick" data-i="${i}"${selected.has(i) ? ' checked' : ''}>`}</td>
+            <td>${esc(doc)}</td><td>${esc(d.DOCUMENT_DATE)}</td><td>${esc(d.BUYER_PARTY_NAME)} <span class="muted">(${esc(d.BUYER_PARTY_CODE)})</span></td>
             <td class="num">${idx.length}</td><td class="num">${lines.filter(l => l.PRODUCT_CODE === selProduct).reduce((a, l) => a + num(l.QTY), 0)}</td>
             <td class="num">${money(invoiceTotal(lines))}</td>
             <td>${why ? `<span class="muted">🔒 ${esc(why)}</span>` : ed ? '<span class="badge">Corrected</span>' : 'Editable'}</td>
-            <td>${why ? '' : `<button data-act="open" data-i="${idx[0]}">${ed ? 'Change' : 'Edit'}</button>${ed ? ` <button data-act="revert" data-i="${idx[0]}">Revert</button>` : ''}`}</td></tr>`; }).join('')
-          || `<tr><td colspan="8" class="muted">No invoices match.</td></tr>`}</tbody></table>`;
+            <td>${why ? '' : `<button data-act="open" data-i="${i}">${ed ? 'Change' : 'Edit'}</button>${ed ? ` <button data-act="revert" data-i="${i}">Revert</button>` : ''}`}</td></tr>`; }).join('')
+          || `<tr><td colspan="9" class="muted">No invoices match.</td></tr>`}</tbody></table>`;
     }
 
     const corrected = Object.keys(edits).map(Number).sort((a, b) => a - b);
@@ -585,74 +626,114 @@
             <td><button data-act="open" data-i="${i}">Change</button> <button data-act="revert" data-i="${i}">Revert</button></td></tr>`; }).join('')}</tbody></table>` : ''}
     </div>`;
     currentExport = null;
-    $('#selProd').onchange = e => { selProduct = e.target.value; render(); };
+    $('#selProd').onchange = e => { selProduct = e.target.value; selected.clear(); render(); };
     $('#onlySingle').onchange = e => { onlySingle = e.target.checked; render(); };
     if (draft) wireEditor();
   }
 
   function editorHtml() {
-    const o = original[draft.i], p = products.get(draft.product), b = buyers.get(draft.buyer);
+    const { targets, multi } = draft, p = products.get(draft.product), b = buyers.get(draft.buyer);
+    const o = original[targets[0]];
+    // invoices whose price must come from the chosen rate (i.e. not moved back to their own original product)
+    const needRate = p ? targets.filter(i => original[i].PRODUCT_CODE !== draft.product) : [];
+    const keepOwn = p ? targets.length - needRate.length : 0;
     const rates = p ? ratesOf(draft.product) : [];
-    const rateInfo = !p ? '' : draft.product === o.PRODUCT_CODE
-      ? `₹${esc(o.RATE)} <span class="muted">(this invoice's original price)</span>`
-      : rates.length === 1 ? `₹${esc(rates[0].rate)} <span class="muted">(from original ${esc(rates[0].docs.join(', '))})</span>`
-      : `<select id="edRate">${rates.map(r => `<option value="${esc(r.rate)}"${r.rate === draft.rate ? ' selected' : ''}>₹${esc(r.rate)} — used in ${esc(r.docs.join(', '))}</option>`).join('')}</select>
-         <span class="muted">This product has ${rates.length} different prices in the original; pick the right one.</span>`;
-    const errs = [!b && 'Pick a bill-to party from the list (only parties in the original data are allowed).',
-      !p && 'Pick a product from the list (only products in the original data are allowed).',
-      !(Number.isInteger(draft.qty) && draft.qty >= 1) && 'Quantity must be a whole number of 1 or more.'].filter(Boolean);
+    let rateInfo;
+    if (!p) rateInfo = multi ? '<span class="muted">Each invoice keeps its current price.</span>' : '';
+    else if (!needRate.length) rateInfo = multi ? '<span class="muted">Each invoice keeps its own original price for this product.</span>'
+      : `₹${esc(o.RATE)} <span class="muted">(this invoice's original price)</span>`;
+    else {
+      rateInfo = rates.length === 1 ? `₹${esc(rates[0].rate)} <span class="muted">(from original ${esc(rates[0].docs.join(', '))})</span>`
+        : `<select id="edRate">${rates.map(r => `<option value="${esc(r.rate)}"${r.rate === draft.rate ? ' selected' : ''}>₹${esc(r.rate)} — used in ${esc(r.docs.join(', '))}</option>`).join('')}</select>
+           <span class="muted">This product has ${rates.length} different prices in the original; pick the right one.</span>`;
+      if (multi && keepOwn) rateInfo += `<div class="muted">${keepOwn} selected invoice${keepOwn > 1 ? 's' : ''} originally had this product and keep${keepOwn > 1 ? '' : 's'} ${keepOwn > 1 ? 'their' : 'its'} own original price.</div>`;
+    }
+    const errs = draftErrors();
     let preview = '';
-    if (!errs.length) {
-      const d = buildLine(draft.i, draft);
+    if (!errs.length && !multi) {
+      const d = buildLine(targets[0], resolveEdit(targets[0]));
       preview = `<table class="preview"><thead><tr><th>Field</th><th>Original</th><th>Corrected</th></tr></thead><tbody>
         ${PREVIEW_F.filter(f => f in o).map(f => `<tr class="${(o[f] ?? '') !== (d[f] ?? '') ? 'diff' : ''}"><td>${f}</td><td>${esc(o[f])}</td><td>${esc(d[f])}</td></tr>`).join('')}
         <tr class="${invoiceTotal([o]) !== invoiceTotal([d]) ? 'diff' : ''}"><td><b>Invoice total</b></td><td><b>${money(invoiceTotal([o]))}</b></td><td><b>${money(invoiceTotal([d]))}</b></td></tr></tbody></table>`;
+    } else if (!errs.length) {
+      const cell = (a, b2) => a === b2 ? esc(a) : `<span class="was">${esc(a)}</span> → <b>${esc(b2)}</b>`;
+      let before = 0, after = 0;
+      const rowsHtml = targets.map(i => { const cur = working[i], d = buildLine(i, resolveEdit(i));
+        before += invoiceTotal([cur]); after += invoiceTotal([d]);
+        return `<tr><td>${esc(cur.DOCUMENT_NUMBER)}</td><td>${cell(cur.BUYER_PARTY_NAME, d.BUYER_PARTY_NAME)}</td><td>${cell(cur.PRODUCT_DESCRIPTION, d.PRODUCT_DESCRIPTION)}</td>
+          <td class="num">${cell(cur.QTY, d.QTY)}</td><td class="num">${cell(cur.RATE, d.RATE)}</td><td class="num">${cell(cur.TAXABLE_VALUE, d.TAXABLE_VALUE)}</td>
+          <td class="num">${cell(money(invoiceTotal([cur])), money(invoiceTotal([d])))}</td></tr>`; }).join('');
+      preview = `<table class="preview"><thead><tr><th>Invoice #</th><th>Bill to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Tax</th><th class="num">Invoice total</th></tr></thead>
+        <tbody>${rowsHtml}</tbody><tfoot><tr><td colspan="6">Total of ${targets.length} invoices</td><td class="num">${cell(money(before), money(after))}</td></tr></tfoot></table>`;
     }
+    const keep = what => multi ? `Leave blank to keep each invoice's current ${what}` : '';
     return `<div class="editor">
-      <h3>Correcting ${esc(o.DOCUMENT_NUMBER)} <span class="muted" style="font-weight:normal">dated ${esc(o.DOCUMENT_DATE)} · line ${esc(o.Sr_NO)}</span></h3>
+      <h3>${multi ? `Bulk-correcting ${targets.length} invoices` : `Correcting ${esc(o.DOCUMENT_NUMBER)} <span class="muted" style="font-weight:normal">dated ${esc(o.DOCUMENT_DATE)} · line ${esc(o.Sr_NO)}</span>`}</h3>
+      ${multi ? `<p class="muted" style="margin-top:0">${targets.map(i => esc(original[i].DOCUMENT_NUMBER)).join(', ')}</p>` : ''}
       <div class="ed-grid">
-        <label>1. Bill to</label><div><input id="edBuyer" list="dlBuyers" value="${esc(b ? buyerLabel(b) : draft.buyerText)}" placeholder="Type a name, code or city…">
+        <label>1. Bill to</label><div><input id="edBuyer" list="dlBuyers" value="${esc(b ? buyerLabel(b) : draft.buyerText)}" placeholder="${keep('bill-to') || 'Type a name, code or city…'}">
           ${b ? `<div class="muted">${esc([b.f.ADD_1, b.f.ADD_2, b.f.ADD_3, b.f.CITY, b.f.STATE, b.f.PINCODE].filter(Boolean).join(', '))}</div>` : ''}</div>
-        <label>2. Product</label><div><input id="edProduct" list="dlProducts" value="${esc(p ? productLabel(p) : draft.productText)}" placeholder="Type a product name or code…">
+        <label>2. Product</label><div><input id="edProduct" list="dlProducts" value="${esc(p ? productLabel(p) : draft.productText)}" placeholder="${keep('product') || 'Type a product name or code…'}">
           ${p ? `<div class="muted">HSN ${esc(p.f.HSN_CODE)} · ${esc(p.f.UOM)} · GST ${esc(p.f.TAX_RATE)}% (CGST ${esc(p.f.CGST_RATE)} + SGST ${esc(p.f.SGST_RATE)}${num(p.f.IGST_RATE) ? ' / IGST ' + esc(p.f.IGST_RATE) : ''})</div>` : ''}</div>
-        <label>3. Quantity</label><div><input id="edQty" type="number" min="1" step="1" value="${esc(draft.qtyText)}"></div>
+        <label>3. Quantity</label><div><input id="edQty" type="number" min="1" step="1" value="${esc(draft.qtyText)}" placeholder="${multi ? 'Keep' : ''}">${multi ? ' <span class="muted">Leave blank to keep each invoice\'s current quantity</span>' : ''}</div>
         <label class="muted">Price</label><div>${rateInfo}</div>
       </div>
       <p class="lockmsg">🔒 <b>Not editable:</b> invoice number, date, MasterID, godown and all other header fields stay as in the original.
         Price, HSN, UOM and GST rates come from the original JSON for the chosen product. TOTAL, CGST/SGST/IGST values, TAXABLE_VALUE, TOTAL_VALUE and ROUND_OFF are recalculated.
         Consignee (ship-to) follows the bill-to party, as it does in every row of the original.</p>
       ${errs.length ? `<div class="err">${errs.map(esc).join('<br>')}</div>` : preview}
-      <div class="ed-actions"><button id="edApply" class="primary"${errs.length ? ' disabled' : ''}>Apply correction</button> <button id="edCancel">Cancel</button></div>
+      <div class="ed-actions"><button id="edApply" class="primary"${errs.length ? ' disabled' : ''}>Apply to ${multi ? `all ${targets.length} invoices` : 'this invoice'}</button> <button id="edCancel">Cancel</button></div>
     </div>`;
   }
 
   function wireEditor() {
-    const keepFocus = (id, fn) => $(id).addEventListener('change', e => { fn(e.target.value); render(); });
-    keepFocus('#edBuyer', v => { const c = codeOf(v); draft.buyerText = v; draft.buyer = buyers.has(c) ? c : ''; });
-    keepFocus('#edProduct', v => { const c = codeOf(v); draft.productText = v; draft.product = products.has(c) ? c : '';
-      if (draft.product) draft.rate = draft.product === original[draft.i].PRODUCT_CODE ? original[draft.i].RATE : ratesOf(draft.product)[0].rate; });
-    keepFocus('#edQty', v => { draft.qtyText = v; draft.qty = /^\d+$/.test(v.trim()) ? +v : NaN; });
+    const on = (id, fn) => $(id).addEventListener('change', e => { fn(e.target.value); render(); });
+    on('#edBuyer', v => { const c = codeOf(v); draft.buyerText = v; draft.buyer = buyers.has(c) ? c : ''; });
+    on('#edProduct', v => { const c = codeOf(v); draft.productText = v; draft.product = products.has(c) ? c : '';
+      if (draft.product) draft.rate = ratesOf(draft.product)[0].rate; });
+    on('#edQty', v => { draft.qtyText = v; draft.qty = !v.trim() && draft.multi ? null : /^\d+$/.test(v.trim()) ? +v : NaN; });
     $('#edRate')?.addEventListener('change', e => { draft.rate = e.target.value; render(); });
     $('#edCancel').onclick = () => { draft = null; render(); };
     $('#edApply').onclick = () => {
-      const { i, buyer, product, rate, qty } = draft, o = original[i];
-      if (buyer === o.BUYER_PARTY_CODE && product === o.PRODUCT_CODE && rate === o.RATE && String(qty) === o.QTY) delete edits[i];
-      else edits[i] = { buyer, product, rate, qty };
-      draft = null; commit();
+      if (draftErrors().length) return;
+      for (const i of draft.targets) {
+        const e = resolveEdit(i), o = original[i];
+        if (e.buyer === o.BUYER_PARTY_CODE && e.product === o.PRODUCT_CODE && e.rate === o.RATE && String(e.qty) === o.QTY) delete edits[i];
+        else edits[i] = e;
+      }
+      draft = null; selected.clear(); commit();
     };
   }
+
+  $('#panel').addEventListener('change', e => {
+    if (tab !== 'edit') return;
+    if (e.target.matches('input.pick')) { const i = +e.target.dataset.i; e.target.checked ? selected.add(i) : selected.delete(i); render(); }
+    else if (e.target.id === 'pickAll') {
+      const all = [...document.querySelectorAll('#panel input.pick')].map(x => +x.dataset.i);
+      selected = e.target.checked ? new Set(all) : new Set(); render();
+    }
+  });
 
   $('#panel').addEventListener('click', e => {
     if (tab !== 'edit') return;
     const btn = e.target.closest('button[data-act]'); if (!btn) return;
-    const i = +btn.dataset.i;
-    if (btn.dataset.act === 'open') {
+    const i = +btn.dataset.i, act = btn.dataset.act;
+    if (act === 'open') {
       const d = working[i];
-      draft = { i, buyer: d.BUYER_PARTY_CODE, product: d.PRODUCT_CODE, rate: d.RATE, qty: num(d.QTY), qtyText: d.QTY, buyerText: '', productText: '' };
+      draft = { targets: [i], multi: false, buyer: d.BUYER_PARTY_CODE, product: d.PRODUCT_CODE, rate: d.RATE, qty: num(d.QTY), qtyText: d.QTY, buyerText: '', productText: '' };
       render(); $('#panel').scrollTop = 0;
-    } else if (btn.dataset.act === 'revert') {
+    } else if (act === 'bulk') {
+      const targets = [...selected].sort((a, b) => a - b);
+      draft = targets.length === 1
+        ? { targets, multi: false, buyer: working[targets[0]].BUYER_PARTY_CODE, product: working[targets[0]].PRODUCT_CODE, rate: working[targets[0]].RATE, qty: num(working[targets[0]].QTY), qtyText: working[targets[0]].QTY, buyerText: '', productText: '' }
+        : { targets, multi: true, buyer: '', product: '', rate: '', qty: null, qtyText: '', buyerText: '', productText: '' };
+      render(); $('#panel').scrollTop = 0;
+    } else if (act === 'clearSel') { selected.clear(); render(); }
+    else if (act === 'revert') {
       if (!confirm(`Revert ${original[i].DOCUMENT_NUMBER} to the original?`)) return;
-      delete edits[i]; if (draft && draft.i === i) draft = null; commit();
+      delete edits[i];
+      if (draft) { draft.targets = draft.targets.filter(t => t !== i); if (!draft.targets.length) draft = null; }
+      commit();
     }
   });
 
