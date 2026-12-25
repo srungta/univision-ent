@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bajaj ERM Export Viewer</title>
+<style>
+  :root { --bg:#f4f6f9; --card:#fff; --ink:#1d2433; --muted:#6b7385; --line:#e3e7ee; --accent:#0b5cad; --accent2:#e8f1fb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Segoe UI, system-ui, sans-serif; background:var(--bg); color:var(--ink); font-size:14px; }
+  header { background:var(--accent); color:#fff; padding:14px 24px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .meta { opacity:.85; font-size:13px; }
+  main { padding:20px 24px; max-width:1500px; margin:0 auto; }
+  #drop { border:2px dashed #9fb3cc; border-radius:10px; background:var(--card); padding:40px; text-align:center; color:var(--muted); cursor:pointer; }
+  #drop.over { background:var(--accent2); border-color:var(--accent); }
+  #drop strong { color:var(--ink); }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:16px 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .card .k { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  .card .v { font-size:20px; font-weight:600; margin-top:4px; }
+  .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  .toolbar input, .toolbar select { padding:7px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; background:#fff; }
+  .toolbar input[type=search] { min-width:280px; }
+  button { padding:7px 12px; border:1px solid var(--accent); background:#fff; color:var(--accent); border-radius:6px; cursor:pointer; font:inherit; }
+  button:hover { background:var(--accent2); }
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:12px; }
+  .tabs button { border:none; border-bottom:3px solid transparent; border-radius:0; color:var(--muted); }
+  .tabs button.active { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:8px; overflow:auto; max-height:70vh; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { padding:7px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { background:#f9fafc; position:sticky; top:0; z-index:1; cursor:pointer; user-select:none; font-weight:600; font-size:12px; color:#3b4456; }
+  th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  th .arr { color:var(--accent); }
+  tr.inv { cursor:pointer; }
+  tr.inv:hover { background:#f6f9fd; }
+  tr.inv td:first-child::before { content:"▸ "; color:var(--muted); }
+  tr.inv.open td:first-child::before { content:"▾ "; }
+  tr.detail > td { background:#fafbfd; padding:8px 16px 14px 32px; white-space:normal; }
+  tr.detail table th { position:static; cursor:default; }
+  tfoot td { font-weight:600; background:#f9fafc; position:sticky; bottom:0; }
+  .addr { color:var(--muted); font-size:12px; margin-bottom:8px; }
+  .muted { color:var(--muted); }
+  .err { background:#fdecec; color:#9b1c1c; border:1px solid #f3c2c2; padding:10px 14px; border-radius:6px; margin-top:12px; }
+  .hidden { display:none !important; }
+  .note { font-size:12px; color:var(--muted); margin-top:8px; }
+  @media print { header button, .toolbar, .tabs, #drop { display:none !important; } .panel { max-height:none; overflow:visible; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bajaj ERM Export Viewer</h1>
+  <span class="meta" id="hdrMeta"></span>
+  <span style="flex:1"></span>
+  <button id="btnLoadOther" class="hidden" style="background:#fff">Load another file</button>
+</header>
+<main>
+  <div id="drop">
+    <p><strong>Drop the ERM export (.txt / .json) here</strong> or click to choose a file.</p>
+    <p class="muted">e.g. <code>Data\EZ3_Inv_Integ.txt</code> — the file is read locally in your browser; nothing is uploaded.</p>
+    <input type="file" id="file" accept=".txt,.json,application/json,text/plain" class="hidden">
+  </div>
+  <div id="error" class="err hidden"></div>
+
+  <section id="app" class="hidden">
+    <div class="cards" id="cards"></div>
+
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="Search invoice, party, product, HSN, GSTIN…">
+      <label>Date <select id="fDate"><option value="">All</option></select></label>
+      <label>City <select id="fCity"><option value="">All</option></select></label>
+      <label>GST <select id="fGst"><option value="">All</option><option value="b2b">With GSTIN (B2B)</option><option value="b2c">Without GSTIN (B2C)</option></select></label>
+      <span style="flex:1"></span>
+      <button id="btnCsv">Export current view (CSV)</button>
+      <button onclick="window.print()">Print</button>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button data-tab="invoices" class="active">Invoices</button>
+      <button data-tab="lines">Line items</button>
+      <button data-tab="products">By product</button>
+      <button data-tab="parties">By buyer</button>
+      <button data-tab="hsn">By HSN / tax rate</button>
+      <button data-tab="raw">Raw fields</button>
+    </div>
+    <div class="panel" id="panel"></div>
+    <p class="note">Field mapping (verified against this export): <b>Amount</b> = <code>TOTAL</code> (Qty × Rate, before tax);
+      <b>Tax</b> = <code>TAXABLE_VALUE</code> (= CGST + SGST + IGST + UTGST + Cess, despite the name);
+      <b>Line total</b> = <code>TOTAL_VALUE</code>; <b>Invoice total</b> = Σ line totals + <code>ROUND_OFF</code> + <code>TCS_VALUE</code>.</p>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = s => document.querySelector(s);
+  const num = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return isNaN(n) ? 0 : n; };
+  const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const money = v => '₹' + inr.format(v);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const parseDate = s => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(s || ''); return m ? `${m[3]}-${m[2]}-${m[1]}` : (s || ''); };
+  const join = (...a) => a.filter(x => x && String(x).trim()).join(', ');
+
+  let rows = [], invoices = [], tab = 'invoices', sort = {}, currentExport = null;
+
+  // ---------- loading ----------
+  const drop = $('#drop'), fileIn = $('#file');
+  drop.onclick = () => fileIn.click();
+  fileIn.onchange = () => fileIn.files[0] && readFile(fileIn.files[0]);
+  ['dragenter', 'dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', ev => ev.dataTransfer.files[0] && readFile(ev.dataTransfer.files[0]));
+  $('#btnLoadOther').onclick = () => { fileIn.value = ''; fileIn.click(); };
+
+  function readFile(f) {
+    const r = new FileReader();
+    r.onload = () => load(r.result, f.name);
+    r.readAsText(f);
+  }
+
+  function findRecords(data) {
+    if (Array.isArray(data)) return { key: '(root)', list: data };
+    if (data && typeof data === 'object') {
+      if (Array.isArray(data.SalesDetails)) return { key: 'SalesDetails', list: data.SalesDetails };
+      for (const [k, v] of Object.entries(data)) if (Array.isArray(v) && v.length && typeof v[0] === 'object') return { key: k, list: v };
+    }
+    return null;
+  }
+
+  function load(text, name) {
+    $('#error').classList.add('hidden');
+    let data;
+    try { data = JSON.parse(text.replace(/^\uFEFF/, '').trim()); }
+    catch (e) { return showErr(`Could not parse "${name}" as JSON: ${e.message}`); }
+    const rec = findRecords(data);
+    if (!rec || !rec.list.length) return showErr('No list of records found in the JSON.');
+    rows = rec.list.map(normalize);
+    invoices = groupInvoices(rows);
+    $('#hdrMeta').textContent = `${name} · ${rec.key} · ${rows.length} lines · ${invoices.length} invoices`;
+    drop.classList.add('hidden'); $('#app').classList.remove('hidden'); $('#btnLoadOther').classList.remove('hidden');
+    fillFilters(); render();
+  }
+  function showErr(m) { const e = $('#error'); e.textContent = m; e.classList.remove('hidden'); }
+
+  function normalize(r) {
+    const cgst = num(r.CGST_VALUE), sgst = num(r.SGST_VALUE), igst = num(r.IGST_VALUE), ut = num(r.UTGST_VALUE), cess = num(r.CESS_VALUE);
+    return {
+      raw: r,
+      doc: r.DOCUMENT_NUMBER || '', date: r.DOCUMENT_DATE || '', dateKey: parseDate(r.DOCUMENT_DATE),
+      docType: r.DOCUMENT_TYPE || '', tran: r.MAIN_TRAN_TYPE || '', mode: r.MODE || '',
+      sr: num(r.Sr_NO), masterId: r.MasterID || '',
+      buyerCode: r.BUYER_PARTY_CODE || '', buyer: r.BUYER_PARTY_NAME || '', gstin: r.BUYER_GSTN || '',
+      buyerAddr: join(r.BUYER_ADD_1, r.BUYER_ADD_2, r.BUYER_ADD_3), city: r.BUYER_CITY || '', state: r.BUYER_STATE || '', pin: r.BUYER_PINCODE || '',
+      con: r.CON_PARTY_NAME || '', conAddr: join(r.CON_ADD_1, r.CON_ADD_2, r.CON_ADD_3, r.CON_CITY, r.CON_STATE, r.CON_PINCODE),
+      code: r.PRODUCT_CODE || '', desc: r.PRODUCT_DESCRIPTION || '', hsn: r.HSN_CODE || '', uom: r.UOM || '', godown: r.GODOWN || '',
+      qty: num(r.QTY), rate: num(r.RATE), amount: num(r.TOTAL), taxRate: num(r.TAX_RATE),
+      cgst, sgst, igst, ut, cess, tax: num(r.TAXABLE_VALUE) || (cgst + sgst + igst + ut + cess),
+      disc: num(r.CASH_DISCOUNT_VALUE), lineTotal: num(r.TOTAL_VALUE), roundOff: num(r.ROUND_OFF), tcs: num(r.TCS_VALUE),
+      eway: r.EWAY_BILL_NO || '', irn: r.IRN || '', distributor: `${r.DISTRIBUTOR_NAME || ''} (${r.DISTRIBUTOR_CODE || ''})`,
+    };
+  }
+
+  function groupInvoices(rs) {
+    const m = new Map();
+    for (const r of rs) {
+      if (!m.has(r.doc)) m.set(r.doc, { doc: r.doc, date: r.date, dateKey: r.dateKey, buyer: r.buyer, buyerCode: r.buyerCode, gstin: r.gstin,
+        city: r.city, state: r.state, buyerAddr: r.buyerAddr, pin: r.pin, con: r.con, conAddr: r.conAddr, eway: r.eway, irn: r.irn,
+        lines: [], qty: 0, amount: 0, tax: 0, cgst: 0, sgst: 0, igst: 0, lineTotal: 0, roundOff: 0, tcs: 0 });
+      const i = m.get(r.doc);
+      i.lines.push(r);
+      for (const k of ['qty', 'amount', 'tax', 'cgst', 'sgst', 'igst', 'lineTotal', 'roundOff', 'tcs']) i[k] += r[k];
+    }
+    for (const i of m.values()) { i.count = i.lines.length; i.grand = i.lineTotal + i.roundOff + i.tcs; }
+    return [...m.values()];
+  }
+
+  function fillFilters() {
+    const opts = (sel, vals) => { sel.length = 1; [...new Set(vals)].filter(Boolean).sort().forEach(v => sel.add(new Option(v, v))); };
+    $('#fDate').innerHTML = '<option value="">All</option>' + [...new Set(rows.map(r => r.date))].sort((a, b) => parseDate(a).localeCompare(parseDate(b))).map(d => `<option>${esc(d)}</option>`).join('');
+    opts($('#fCity'), rows.map(r => r.city));
+  }
+
+  // ---------- filtering ----------
+  function filteredRows() {
+    const q = $('#q').value.trim().toLowerCase(), d = $('#fDate').value, c = $('#fCity').value, g = $('#fGst').value;
+    return rows.filter(r =>
+      (!d || r.date === d) && (!c || r.city === c) &&
+      (!g || (g === 'b2b' ? r.gstin : !r.gstin)) &&
+      (!q || [r.doc, r.buyer, r.buyerCode, r.gstin, r.code, r.desc, r.hsn, r.city, r.con].join(' ').toLowerCase().includes(q)));
+  }
+
+  // ---------- rendering ----------
+  ['#q', '#fDate', '#fCity', '#fGst'].forEach(s => $(s).addEventListener('input', render));
+  $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.tab;
+    document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('active', x === b)); render(); };
+
+  function render() {
+    const fr = filteredRows(), inv = groupInvoices(fr);
+    const sum = k => fr.reduce((a, r) => a + r[k], 0);
+    const grand = inv.reduce((a, i) => a + i.grand, 0);
+    $('#cards').innerHTML = [
+      ['Invoices', inv.length], ['Line items', fr.length], ['Buyers', new Set(fr.map(r => r.buyerCode)).size],
+      ['Units sold', inr.format(sum('qty')).replace(/\.00$/, '')], ['Amount (pre-tax)', money(sum('amount'))],
+      ['CGST', money(sum('cgst'))], ['SGST', money(sum('sgst'))], ['IGST', money(sum('igst'))],
+      ['Total tax', money(sum('tax'))], ['Grand total', money(grand)],
+    ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+
+    const views = { invoices: () => viewInvoices(inv), lines: () => viewLines(fr), products: () => viewProducts(fr),
+                    parties: () => viewParties(inv), hsn: () => viewHsn(fr), raw: () => viewRaw(fr) };
+    views[tab]();
+  }
+
+  // Generic sortable table. cols: {key, label, num?, fmt?, get?}
+  function table(id, cols, data, opts = {}) {
+    const s = sort[id] || opts.defaultSort || {};
+    const get = (c, r) => c.get ? c.get(r) : r[c.key];
+    if (s.key) {
+      const c = cols.find(c => c.key === s.key);
+      data = [...data].sort((a, b) => { const x = get(c, a), y = get(c, b);
+        return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * s.dir; });
+    }
+    const fmt = (c, r) => { const v = get(c, r); return c.fmt ? c.fmt(v, r) : (c.num && typeof v === 'number' ? inr.format(v) : esc(v)); };
+    const head = cols.map(c => `<th class="${c.num ? 'num' : ''}" data-k="${c.key}">${esc(c.label)}${s.key === c.key ? `<span class="arr">${s.dir > 0 ? ' ▲' : ' ▼'}</span>` : ''}</th>`).join('');
+    const body = data.map((r, i) => (opts.rowHtml ? opts.rowHtml(r, i, cols.map(c => `<td class="${c.num ? 'num' : ''}">${fmt(c, r)}</td>`).join(''))
+      : `<tr>${cols.map(c => `<td class="${c.num ? 'num' : ''}">${fmt(c, r)}</td>`).join('')}</tr>`)).join('');
+    const foot = opts.totals ? `<tfoot><tr>${cols.map((c, i) => `<td class="${c.num ? 'num' : ''}">${i === 0 ? 'Total' :
+      (opts.totals.includes(c.key) ? (c.fmt ? c.fmt(data.reduce((a, r) => a + get(c, r), 0)) : inr.format(data.reduce((a, r) => a + get(c, r), 0))) : '')}</td>`).join('')}</tr></tfoot>` : '';
+    $('#panel').innerHTML = `<table id="t-${id}"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length}" class="muted">No matching records.</td></tr>`}</tbody>${foot}</table>`;
+    $('#panel thead').onclick = e => { const th = e.target.closest('th'); if (!th) return; const k = th.dataset.k;
+      sort[id] = { key: k, dir: s.key === k ? -s.dir : (cols.find(c => c.key === k).num ? -1 : 1) }; render(); };
+    currentExport = { cols, data, get };
+    if (opts.after) opts.after(data);
+  }
+
+  const M = v => money(v);
+  function viewInvoices(inv) {
+    const cols = [
+      { key: 'doc', label: 'Invoice #' }, { key: 'date', label: 'Date', get: r => r.dateKey, fmt: (v, r) => esc(r.date) },
+      { key: 'buyer', label: 'Buyer' }, { key: 'gstin', label: 'GSTIN' }, { key: 'city', label: 'City' },
+      { key: 'count', label: 'Lines', num: true, fmt: v => v }, { key: 'qty', label: 'Qty', num: true, fmt: v => v },
+      { key: 'amount', label: 'Amount', num: true }, { key: 'tax', label: 'Tax', num: true },
+      { key: 'roundOff', label: 'Round off', num: true }, { key: 'grand', label: 'Invoice total', num: true, fmt: M },
+    ];
+    table('inv', cols, inv, {
+      defaultSort: { key: 'doc', dir: 1 }, totals: ['count', 'qty', 'amount', 'tax', 'roundOff', 'grand'],
+      rowHtml: (r, i, tds) => `<tr class="inv" data-i="${i}">${tds}</tr><tr class="detail hidden"><td colspan="${cols.length}"></td></tr>`,
+      after: data => document.querySelectorAll('#panel tr.inv').forEach(tr => tr.onclick = () => {
+        const det = tr.nextElementSibling, open = tr.classList.toggle('open'); det.classList.toggle('hidden', !open);
+        if (open && !det.dataset.done) { det.firstElementChild.innerHTML = invoiceDetail(data[+tr.dataset.i]); det.dataset.done = 1; }
+      }),
+    });
+  }
+
+  function invoiceDetail(i) {
+    const extra = [i.eway && `E-way bill: ${esc(i.eway)}`, i.irn && `IRN: ${esc(i.irn)}`].filter(Boolean).join(' · ');
+    return `<div class="addr"><b>Bill to:</b> ${esc(i.buyer)} (${esc(i.buyerCode)}) — ${esc(join(i.buyerAddr, i.city, i.state, i.pin))}
+      ${i.gstin ? ` · GSTIN ${esc(i.gstin)}` : ''}<br><b>Ship to:</b> ${esc(i.con)} — ${esc(i.conAddr)}${extra ? '<br>' + extra : ''}</div>
+      <table><thead><tr><th>Sr</th><th>Code</th><th>Product</th><th>HSN</th><th class="num">Qty</th><th>UOM</th><th class="num">Rate</th>
+      <th class="num">Amount</th><th class="num">Tax %</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">IGST</th><th class="num">Line total</th></tr></thead><tbody>
+      ${i.lines.map(l => `<tr><td>${l.sr}</td><td>${esc(l.code)}</td><td>${esc(l.desc)}</td><td>${esc(l.hsn)}</td><td class="num">${l.qty}</td><td>${esc(l.uom)}</td>
+        <td class="num">${inr.format(l.rate)}</td><td class="num">${inr.format(l.amount)}</td><td class="num">${l.taxRate}</td><td class="num">${inr.format(l.cgst)}</td>
+        <td class="num">${inr.format(l.sgst)}</td><td class="num">${inr.format(l.igst)}</td><td class="num">${inr.format(l.lineTotal)}</td></tr>`).join('')}
+      <tr><td colspan="12" class="num">Round off</td><td class="num">${inr.format(i.roundOff)}</td></tr>
+      ${i.tcs ? `<tr><td colspan="12" class="num">TCS</td><td class="num">${inr.format(i.tcs)}</td></tr>` : ''}
+      <tr><td colspan="12" class="num"><b>Invoice total</b></td><td class="num"><b>${money(i.grand)}</b></td></tr></tbody></table>`;
+  }
+
+  function viewLines(fr) {
+    table('lines', [
+      { key: 'sr', label: 'Sr', num: true, fmt: v => v }, { key: 'doc', label: 'Invoice #' },
+      { key: 'date', label: 'Date', get: r => r.dateKey, fmt: (v, r) => esc(r.date) }, { key: 'buyer', label: 'Buyer' },
+      { key: 'code', label: 'Code' }, { key: 'desc', label: 'Product' }, { key: 'hsn', label: 'HSN' },
+      { key: 'qty', label: 'Qty', num: true, fmt: v => v }, { key: 'rate', label: 'Rate', num: true },
+      { key: 'amount', label: 'Amount', num: true }, { key: 'taxRate', label: 'Tax %', num: true, fmt: v => v },
+      { key: 'cgst', label: 'CGST', num: true }, { key: 'sgst', label: 'SGST', num: true }, { key: 'igst', label: 'IGST', num: true },
+      { key: 'lineTotal', label: 'Line total', num: true },
+    ], fr, { defaultSort: { key: 'sr', dir: 1 }, totals: ['qty', 'amount', 'cgst', 'sgst', 'igst', 'lineTotal'] });
+  }
+
+  function aggregate(fr, keyFn, init) {
+    const m = new Map();
+    for (const r of fr) { const k = keyFn(r); if (!m.has(k)) m.set(k, { ...init(r), qty: 0, amount: 0, tax: 0, lineTotal: 0, lines: 0, _inv: new Set() });
+      const a = m.get(k); a.qty += r.qty; a.amount += r.amount; a.tax += r.tax; a.lineTotal += r.lineTotal; a.lines++; a._inv.add(r.doc); }
+    return [...m.values()].map(a => ({ ...a, invoices: a._inv.size }));
+  }
+
+  function viewProducts(fr) {
+    const data = aggregate(fr, r => r.code, r => ({ code: r.code, desc: r.desc, hsn: r.hsn, rateMin: Infinity, rateMax: 0 }));
+    for (const r of fr) { const a = data.find(d => d.code === r.code); a.rateMin = Math.min(a.rateMin, r.rate); a.rateMax = Math.max(a.rateMax, r.rate); }
+    table('prod', [
+      { key: 'code', label: 'Code' }, { key: 'desc', label: 'Product' }, { key: 'hsn', label: 'HSN' },
+      { key: 'invoices', label: 'Invoices', num: true, fmt: v => v }, { key: 'qty', label: 'Qty', num: true, fmt: v => v },
+      { key: 'rateMin', label: 'Rate', num: true, fmt: (v, r) => r.rateMin === r.rateMax ? inr.format(v) : `${inr.format(r.rateMin)} – ${inr.format(r.rateMax)}` },
+      { key: 'amount', label: 'Amount', num: true }, { key: 'tax', label: 'Tax', num: true }, { key: 'lineTotal', label: 'Total', num: true, fmt: M },
+    ], data, { defaultSort: { key: 'lineTotal', dir: -1 }, totals: ['qty', 'amount', 'tax', 'lineTotal'] });
+  }
+
+  function viewParties(inv) {
+    const m = new Map();
+    for (const i of inv) { if (!m.has(i.buyerCode)) m.set(i.buyerCode, { buyerCode: i.buyerCode, buyer: i.buyer, gstin: i.gstin, city: i.city, invoices: 0, qty: 0, amount: 0, tax: 0, grand: 0 });
+      const p = m.get(i.buyerCode); p.invoices++; p.qty += i.qty; p.amount += i.amount; p.tax += i.tax; p.grand += i.grand; }
+    table('party', [
+      { key: 'buyerCode', label: 'Code' }, { key: 'buyer', label: 'Buyer' }, { key: 'gstin', label: 'GSTIN' }, { key: 'city', label: 'City' },
+      { key: 'invoices', label: 'Invoices', num: true, fmt: v => v }, { key: 'qty', label: 'Qty', num: true, fmt: v => v },
+      { key: 'amount', label: 'Amount', num: true }, { key: 'tax', label: 'Tax', num: true }, { key: 'grand', label: 'Billed total', num: true, fmt: M },
+    ], [...m.values()], { defaultSort: { key: 'grand', dir: -1 }, totals: ['invoices', 'qty', 'amount', 'tax', 'grand'] });
+  }
+
+  function viewHsn(fr) {
+    const data = aggregate(fr, r => r.hsn + '|' + r.taxRate, r => ({ hsn: r.hsn, taxRate: r.taxRate, cgst: 0, sgst: 0, igst: 0 }));
+    for (const r of fr) { const a = data.find(d => d.hsn === r.hsn && d.taxRate === r.taxRate); a.cgst += r.cgst; a.sgst += r.sgst; a.igst += r.igst; }
+    table('hsn', [
+      { key: 'hsn', label: 'HSN' }, { key: 'taxRate', label: 'Tax %', num: true, fmt: v => v }, { key: 'lines', label: 'Lines', num: true, fmt: v => v },
+      { key: 'qty', label: 'Qty', num: true, fmt: v => v }, { key: 'amount', label: 'Taxable amount', num: true },
+      { key: 'cgst', label: 'CGST', num: true }, { key: 'sgst', label: 'SGST', num: true }, { key: 'igst', label: 'IGST', num: true },
+      { key: 'tax', label: 'Total tax', num: true }, { key: 'lineTotal', label: 'Total', num: true },
+    ], data, { defaultSort: { key: 'amount', dir: -1 }, totals: ['lines', 'qty', 'amount', 'cgst', 'sgst', 'igst', 'tax', 'lineTotal'] });
+  }
+
+  function viewRaw(fr) {
+    const keys = [...new Set(fr.flatMap(r => Object.keys(r.raw)))];
+    table('raw', keys.map(k => ({ key: k, label: k, get: r => r.raw[k] ?? '' })), fr);
+  }
+
+  // ---------- CSV export ----------
+  $('#btnCsv').onclick = () => {
+    if (!currentExport) return;
+    const { cols, data, get } = currentExport;
+    const cell = v => { v = v === Infinity ? '' : String(v ?? ''); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+    const csv = [cols.map(c => cell(c.label)).join(','), ...data.map(r => cols.map(c => cell(get(c, r))).join(','))].join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' }));
+    a.download = `erm-${tab}.csv`; a.click(); URL.revokeObjectURL(a.href);
+  };
+})();
+</script>
+</body>
+</html>
