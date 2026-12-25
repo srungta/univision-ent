@@ -15,6 +15,12 @@
   #drop { border:2px dashed #9fb3cc; border-radius:10px; background:var(--card); padding:40px; text-align:center; color:var(--muted); cursor:pointer; }
   #drop.over { background:var(--accent2); border-color:var(--accent); }
   #drop strong { color:var(--ink); }
+  #recent { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 18px; margin-top:16px; }
+  #recent h3 { margin:0 0 8px; font-size:15px; }
+  #recent table { width:100%; border-collapse:collapse; }
+  #recent td { padding:7px 8px; border-top:1px solid var(--line); vertical-align:middle; }
+  #recent td.nm button { border:none; padding:0; font-weight:600; text-decoration:underline; background:none; }
+  #startBack { margin-bottom:12px; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:16px 0; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
   .card .k { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
@@ -88,11 +94,13 @@ table.preview .was { color:#999; text-decoration:line-through; }
   <button id="btnLoadOther" class="hidden" style="background:#fff">Load another file</button>
 </header>
 <main>
+  <button id="startBack" class="hidden">← Back to current file</button>
   <div id="drop">
     <p><strong>Drop the ERM export (.txt / .json) here</strong> or click to choose a file.</p>
     <p class="muted">e.g. <code>Data\EZ3_Inv_Integ.txt</code> — the file is read locally in your browser; nothing is uploaded.</p>
     <input type="file" id="file" accept=".txt,.json,application/json,text/plain" class="hidden">
   </div>
+  <div id="recent" class="hidden"></div>
   <div id="error" class="err hidden"></div>
 
   <section id="app" class="hidden">
@@ -156,19 +164,106 @@ table.preview .was { color:#999; text-decoration:line-through; }
 
   // ---------- loading ----------
   const drop = $('#drop'), fileIn = $('#file');
-  drop.onclick = () => fileIn.click();
+  drop.onclick = () => pickFile();
   fileIn.onchange = () => fileIn.files[0] && readFile(fileIn.files[0]);
   ['dragenter', 'dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('over'); }));
-  drop.addEventListener('drop', ev => ev.dataTransfer.files[0] && readFile(ev.dataTransfer.files[0]));
-  $('#btnLoadOther').onclick = () => { fileIn.value = ''; fileIn.click(); };
+  drop.addEventListener('drop', ev => {
+    const f = ev.dataTransfer.files[0], item = ev.dataTransfer.items[0]; if (!f) return;
+    // Edge/Chrome can hand over a reusable handle to the dropped file; it must be requested synchronously here.
+    const hp = item && item.getAsFileSystemHandle ? item.getAsFileSystemHandle() : null;
+    if (!hp) return readFile(f);
+    hp.then(h => readFile(f, h && h.kind === 'file' ? h : null), () => readFile(f));
+  });
+  $('#btnLoadOther').onclick = () => showStart(true);
+  $('#startBack').onclick = () => showStart(false);
 
-  function readFile(f) {
+  // Picker opens in the folder used last time (Edge/Chrome); falls back to the plain file input elsewhere.
+  async function pickFile() {
+    if (window.showOpenFilePicker) {
+      try {
+        const [h] = await window.showOpenFilePicker({ id: 'erm-export', types: [{ description: 'ERM export', accept: { 'text/plain': ['.txt'], 'application/json': ['.json'] } }] });
+        return readFile(await h.getFile(), h);
+      } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    fileIn.value = ''; fileIn.click();
+  }
+
+  function readFile(f, handle) {
     const r = new FileReader();
-    r.onload = () => load(r.result, f.name);
+    r.onload = () => { if (load(r.result, f.name)) addRecent(f.name, handle); };
     r.readAsText(f);
   }
 
+  function showStart(on) {
+    drop.classList.toggle('hidden', !on); $('#app').classList.toggle('hidden', on || !original.length);
+    $('#startBack').classList.toggle('hidden', !on || !original.length);
+    $('#btnLoadOther').classList.toggle('hidden', on || !original.length);
+    $('#error').classList.add('hidden');
+    if (on) renderRecent(); else $('#recent').classList.add('hidden');
+  }
+
+  // ---------- recent files ----------
+  // The list (names + time) lives in localStorage. A page can't learn a file's path, so to reopen a file without the
+  // picker we also keep the browser's file handle; handles can't go in localStorage, so they sit in a tiny IndexedDB
+  // store. No file contents are stored: every open reads the file fresh from disk.
+  const RECENT_KEY = 'erm-recent-files', MAX_RECENT = 8;
+  const getRecent = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; } };
+  const setRecent = list => { try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, MAX_RECENT))); } catch { /* storage full/blocked */ } };
+
+  let dbP = null;
+  const handleDb = () => dbP ||= new Promise((res, rej) => {
+    const r = indexedDB.open('erm-viewer-handles', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('h');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  async function handleOp(mode, fn) {
+    const d = await handleDb();
+    return new Promise((res, rej) => { const t = d.transaction('h', mode), q = fn(t.objectStore('h'));
+      t.oncomplete = () => res(q && q.result); t.onerror = t.onabort = () => rej(t.error); });
+  }
+  const putHandle = (name, h) => handleOp('readwrite', s => h ? s.put(h, name) : s.delete(name)).catch(() => {});
+  const getHandle = name => handleOp('readonly', s => s.get(name)).catch(() => null);
+
+  function addRecent(name, handle) {
+    const list = [{ name, openedAt: Date.now() }, ...getRecent().filter(e => e.name !== name)];
+    list.slice(MAX_RECENT).forEach(e => putHandle(e.name, null));
+    setRecent(list);
+    putHandle(name, handle || null);
+  }
+  function removeRecent(name) { setRecent(getRecent().filter(e => e.name !== name)); putHandle(name, null); }
+
+  const ago = t => { const m = Math.round((Date.now() - t) / 60000);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }); };
+
+  function renderRecent() {
+    const box = $('#recent'), list = getRecent();
+    if (!list.length) return box.classList.add('hidden');
+    box.innerHTML = `<h3>Recent files</h3><table><tbody>${list.map(e => `<tr>
+        <td class="nm"><button data-recent="open" data-name="${esc(e.name)}">${esc(e.name)}</button></td>
+        <td class="muted">last opened ${esc(ago(e.openedAt))}</td>
+        <td><button data-recent="open" data-name="${esc(e.name)}">Open</button> <button data-recent="del" data-name="${esc(e.name)}" title="Remove from this list">✕</button></td></tr>`).join('')}
+      </tbody></table>
+      <p class="muted" style="margin:8px 0 0">Click a file to load it fresh from disk. If the browser can't (file moved, access not allowed, or a browser other than Edge/Chrome), the file picker opens instead.</p>`;
+    box.classList.remove('hidden');
+  }
+
+  $('#recent').addEventListener('click', async ev => {
+    const b = ev.target.closest('button[data-recent]'); if (!b) return;
+    const name = b.dataset.name;
+    if (b.dataset.recent === 'del') { removeRecent(name); return renderRecent(); }
+    const h = await getHandle(name);
+    if (h) {
+      try {
+        let p = await h.queryPermission({ mode: 'read' });
+        if (p !== 'granted') p = await h.requestPermission({ mode: 'read' });
+        if (p === 'granted') return readFile(await h.getFile(), h);
+      } catch { /* moved/deleted/blocked: fall through to the picker */ }
+    }
+    pickFile();
+  });
+
+  renderRecent();
   function findRecords(data) {
     if (Array.isArray(data)) return { key: '(root)', list: data };
     if (data && typeof data === 'object') {
@@ -193,6 +288,8 @@ table.preview .was { color:#999; text-decoration:line-through; }
     setEditMode(false);
     drop.classList.add('hidden'); $('#app').classList.remove('hidden'); $('#btnLoadOther').classList.remove('hidden');
     if (restored) showErr(`Restored ${countChanges()} pending correction(s) for "${name}" from your last session. Click "✎ Correct invoices" to see them, or "Discard all corrections" there to start over.`, true);
+    $('#recent').classList.add('hidden'); $('#startBack').classList.add('hidden');
+    return true;
   }
   function showErr(m, info) { const e = $('#error'); e.textContent = m; e.classList.remove('hidden');
     e.style.cssText = info ? 'background:#eef5fd;color:#0b3d73;border-color:#bcd5f0' : ''; }

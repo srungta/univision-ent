@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sales Insights</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous"></script>
+<style>
+  :root { --bg:#f4f6f9; --card:#fff; --ink:#1d2433; --muted:#6b7385; --line:#e3e7ee; --accent:#0b5cad; --accent2:#e8f1fb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Segoe UI, system-ui, sans-serif; background:var(--bg); color:var(--ink); font-size:14px; }
+  header { background:var(--accent); color:#fff; padding:14px 24px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .meta { opacity:.85; font-size:13px; }
+  header button { background:#fff; }
+  main { padding:16px 24px 32px; max-width:1600px; margin:0 auto; }
+  #drop { border:2px dashed #9fb3cc; border-radius:10px; background:var(--card); padding:40px; text-align:center; color:var(--muted); cursor:pointer; }
+  #drop.over { background:var(--accent2); border-color:var(--accent); }
+  #drop strong { color:var(--ink); }
+  .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .toolbar label { display:flex; gap:6px; align-items:center; color:var(--muted); font-size:13px; }
+  select, input[type=search] { padding:6px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; background:#fff; color:var(--ink); }
+  #fRet, #fSku { max-width:260px; }
+  input[type=search] { min-width:220px; }
+  button { padding:6px 12px; border:1px solid var(--accent); background:#fff; color:var(--accent); border-radius:6px; cursor:pointer; font:inherit; }
+  button:hover { background:var(--accent2); }
+  .seg { display:inline-flex; border:1px solid var(--accent); border-radius:6px; overflow:hidden; }
+  .seg button { border:none; border-radius:0; }
+  .seg button.on { background:var(--accent); color:#fff; }
+  .filters { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; position:sticky; top:0; z-index:5; }
+  #chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  #chips:empty { display:none; }
+  .chip { background:var(--accent2); color:var(--accent); border:1px solid #bcd5f0; border-radius:12px; padding:2px 6px 2px 10px; font-size:12px; display:inline-flex; gap:4px; align-items:center; }
+  .chip b { cursor:pointer; padding:0 4px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:14px 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .card .k { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.03em; }
+  .card .v { font-size:19px; font-weight:600; margin-top:3px; font-variant-numeric:tabular-nums; }
+  .card .s { color:var(--muted); font-size:12px; margin-top:2px; }
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:12px; flex-wrap:wrap; }
+  .tabs button { border:none; border-bottom:3px solid transparent; border-radius:0; color:var(--muted); background:none; }
+  .tabs button.active { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .grid .wide { grid-column:1 / -1; }
+  @media (max-width:1000px) { .grid { grid-template-columns:1fr; } }
+  .box { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-width:0; }
+  .box h3 { margin:0 0 8px; font-size:14px; font-weight:600; }
+  .box h3 .muted { font-weight:400; }
+  .box .sub { color:var(--muted); font-size:12px; margin:-4px 0 8px; }
+  .panel { border:1px solid var(--line); border-radius:8px; overflow:auto; max-height:68vh; background:#fff; }
+  .tbar { display:flex; gap:10px; align-items:center; margin-bottom:6px; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { background:#f9fafc; position:sticky; top:0; z-index:1; cursor:pointer; user-select:none; font-weight:600; font-size:12px; color:#3b4456; }
+  th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  th .arr { color:var(--accent); }
+  tr.exp { cursor:pointer; }
+  tr.exp:hover { background:#f6f9fd; }
+  tr.exp td:first-child::before { content:"▸ "; color:var(--muted); }
+  tr.exp.open td:first-child::before { content:"▾ "; }
+  tr.detail > td { background:#fafbfd; padding:8px 16px 14px 32px; white-space:normal; }
+  tr.detail table { width:auto; min-width:60%; }
+  tr.detail th { position:static; cursor:default; }
+  tfoot td { font-weight:600; background:#f9fafc; position:sticky; bottom:0; }
+  .bar { display:inline-block; height:8px; background:var(--accent); opacity:.35; border-radius:2px; vertical-align:middle; margin-left:6px; }
+  .muted { color:var(--muted); }
+  .err { background:#fdecec; color:#9b1c1c; border:1px solid #f3c2c2; padding:10px 14px; border-radius:6px; margin:12px 0; }
+  .info { background:#eef5fd; color:#0b3d73; border-color:#bcd5f0; }
+  .hidden { display:none !important; }
+  .note { font-size:12px; color:var(--muted); margin-top:14px; line-height:1.5; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; margin-top:6px; }
+  .legend span { display:inline-flex; align-items:center; gap:5px; cursor:pointer; }
+  .legend i { width:11px; height:11px; border-radius:2px; display:inline-block; }
+  .donutwrap { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  .donutwrap .legend { flex-direction:column; flex:1; min-width:200px; }
+  .donutwrap .legend span { justify-content:space-between; gap:10px; }
+  .scrollx { overflow:auto; max-height:75vh; }
+  svg { display:block; font-family:inherit; }
+  svg text { font-size:11px; fill:#3b4456; }
+  svg .axis text { fill:var(--muted); }
+  svg .axis line, svg .axis path { stroke:#cfd5df; }
+  svg .grid line { stroke:#eef1f5; }
+  svg .clk { cursor:pointer; }
+  svg .clk:hover rect, svg rect.clk:hover, svg path.clk:hover { opacity:.8; }
+  #tip { position:fixed; pointer-events:none; background:#1d2433; color:#fff; padding:8px 10px; border-radius:6px; font-size:12px; line-height:1.45; max-width:340px; z-index:50; display:none; box-shadow:0 4px 14px rgba(0,0,0,.2); }
+  #tip .muted { color:#aab3c5; }
+  @media print { header button, .filters, .tabs, #drop, .tbar button { display:none !important; } .panel { max-height:none; overflow:visible; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sales Insights</h1>
+  <span class="meta" id="hdrMeta"></span>
+  <span style="flex:1"></span>
+  <button id="btnAdd" class="hidden">+ Add export files</button>
+  <button id="btnReset" class="hidden">Clear loaded data</button>
+</header>
+<main>
+  <div id="drop">
+    <p><strong>Drop one or more ERM sales exports (.txt / .json) here</strong> or click to choose files.</p>
+    <p class="muted">e.g. <code>Data\Full - EZ3_Inv_Integ ….txt</code>. Files are read locally in your browser; nothing is uploaded.
+      Overlapping files are merged — duplicate invoice lines are counted once.</p>
+  </div>
+  <input type="file" id="file" multiple accept=".txt,.json,application/json,text/plain" class="hidden">
+  <div id="error" class="err hidden"></div>
+
+  <section id="app" class="hidden">
+    <div class="filters">
+      <div class="toolbar">
+        <label>From <select id="fFrom"></select></label>
+        <label>To <select id="fTo"></select></label>
+        <label>Retailer <select id="fRet"></select></label>
+        <label>Category <select id="fCat"></select></label>
+        <label>SKU <select id="fSku"></select></label>
+        <input type="search" id="q" placeholder="Search invoice, retailer, SKU, product…">
+        <span style="flex:1"></span>
+        <span class="seg" id="measure">
+          <button data-m="qty">Units</button><button data-m="net">₹ pre-tax</button><button data-m="gross">₹ incl. GST</button>
+        </span>
+        <button id="btnClear">Clear filters</button>
+      </div>
+      <div id="chips"></div>
+    </div>
+
+    <div class="cards" id="cards"></div>
+
+    <div class="tabs" id="tabs">
+      <button data-tab="overview">Overview</button>
+      <button data-tab="skus">SKUs</button>
+      <button data-tab="retailers">Retailers</button>
+      <button data-tab="matrix">Retailer × SKU</button>
+      <button data-tab="invoices">Invoices</button>
+    </div>
+    <div id="view"></div>
+    <p class="note" id="note"></p>
+  </section>
+</main>
+<div id="tip"></div>
+
+<script>
+(() => {
+  const $ = s => document.querySelector(s);
+  const num = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return isNaN(n) ? 0 : n; };
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const inr0 = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+  const inr2 = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const money = v => '₹' + inr0.format(Math.round(v));
+  const money2 = v => '₹' + inr2.format(v);
+  const pct = v => (isFinite(v) ? (v * 100).toFixed(1) : '0.0') + '%';
+  const trim1 = x => x.toFixed(1).replace(/\.0$/, '');
+  const compactINR = v => { const a = Math.abs(v);
+    return '₹' + (a >= 1e7 ? trim1(v / 1e7) + 'Cr' : a >= 1e5 ? trim1(v / 1e5) + 'L' : a >= 1e3 ? trim1(v / 1e3) + 'K' : Math.round(v)); };
+  const trunc = (s, n) => (s = String(s ?? '')).length > n ? s.slice(0, n - 1) + '…' : s;
+
+  // ---------- dates (export uses dd-mm-yyyy; internally yyyy-mm-dd) ----------
+  const isoOf = s => { const m = /^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/.exec(String(s || '').trim());
+    return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : String(s || ''); };
+  const isIso = s => /^\d{4}-\d\d-\d\d$/.test(s);
+  const dObj = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+  const isoD = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const dayLbl = iso => isIso(iso) ? dObj(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : iso;
+  const dayLong = iso => isIso(iso) ? dObj(iso).toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }) : iso;
+  function dayRange(a, b) {
+    if (!isIso(a) || !isIso(b)) return [...new Set([a, b])];
+    const out = []; for (let d = dObj(a); isoD(d) <= b && out.length < 3700; d.setDate(d.getDate() + 1)) out.push(isoD(d));
+    return out;
+  }
+
+  // ---------- categories (guessed from product name keywords) ----------
+  const CATS = [
+    ['Fans', /\bfans?\b|\bCF\b|chetak|novella|classico|esteem/i, '#4e79a7'],
+    ['Lighting', /\bled\b|\blamp\b|batten|flood ?light|torch|ivora|ledz/i, '#edc948'],
+    ['Wires & MCB', /secura|sq\.?\s?mm|\bmcb\b|extension|reel/i, '#e15759'],
+    ['Water heaters', /immersion|geyser|water heater/i, '#76b7b2'],
+    ['Room heaters', /room heater|convector|\bheater\b/i, '#f28e2b'],
+    ['Mixer grinders', /mixer|grind/i, '#59a14f'],
+    ['Irons', /\biron\b/i, '#b07aa1'],
+    ['Kettles & cookers', /kettle|multicook/i, '#ff9da7'],
+    ['Cooktops & stoves', /induction|cooktop|gas stove/i, '#9c755f'],
+  ];
+  const CATCOL = Object.fromEntries([...CATS.map(c => [c[0], c[2]]), ['Other', '#bab0ac']]);
+  const catOf = desc => (CATS.find(c => c[1].test(desc)) || ['Other'])[0];
+
+  // ---------- measures ----------
+  const M = {
+    qty:   { label: 'Units sold',        fmt: v => inr0.format(v), axis: v => inr0.format(v) },
+    net:   { label: 'Sales (pre-tax)',   fmt: money, axis: compactINR },
+    gross: { label: 'Sales (incl. GST)', fmt: money, axis: compactINR },
+  };
+
+  // ---------- state ----------
+  const STORE = 'sales-insights-v1';
+  let all = [], files = [];
+  const state = { measure: 'net', tab: 'overview', from: '', to: '', ret: '', cat: '', sku: '', q: '', hmR: '25', hmS: '30' };
+  const sorts = {}, openRows = {};
+  const mv = a => a[state.measure];
+  const mfmt = v => M[state.measure].fmt(v);
+  const d3ok = () => typeof d3 !== 'undefined';
+
+  function normalize(r) {
+    const desc = String(r.PRODUCT_DESCRIPTION || '').replace(/\s+/g, ' ').trim();
+    const tax = num(r.CGST_VALUE) + num(r.SGST_VALUE) + num(r.IGST_VALUE) + num(r.UTGST_VALUE) + num(r.CESS_VALUE);
+    const net = num(r.TOTAL) || num(r.QTY) * num(r.RATE);
+    return {
+      key: `${r.DOCUMENT_NUMBER}|${r.Sr_NO}|${r.PRODUCT_CODE}`,
+      doc: r.DOCUMENT_NUMBER || '', dk: isoOf(r.DOCUMENT_DATE), type: [r.DOCUMENT_TYPE, r.MAIN_TRAN_TYPE].filter(Boolean).join(' / '),
+      rc: String(r.BUYER_PARTY_CODE || r.BUYER_PARTY_NAME || '?'), rn: String(r.BUYER_PARTY_NAME || '').trim(),
+      city: r.BUYER_CITY || '', gstin: r.BUYER_GSTN || '',
+      sku: String(r.PRODUCT_CODE || desc), desc, hsn: r.HSN_CODE || '', cat: catOf(desc),
+      qty: num(r.QTY), rate: num(r.RATE), net, tax, gross: num(r.TOTAL_VALUE) || net + tax,
+      adj: num(r.ROUND_OFF) + num(r.TCS_VALUE),
+    };
+  }
+  function findRecords(data) {
+    if (Array.isArray(data)) return data;
+    if (data && Array.isArray(data.SalesDetails)) return data.SalesDetails;
+    for (const v of Object.values(data || {})) if (Array.isArray(v) && v.length && typeof v[0] === 'object') return v;
+    return null;
+  }
+
+  // ---------- loading ----------
+  const drop = $('#drop'), fileIn = $('#file');
+  drop.onclick = () => fileIn.click();
+  $('#btnAdd').onclick = () => fileIn.click();
+  fileIn.onchange = () => { addFiles([...fileIn.files]); fileIn.value = ''; };
+  ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  document.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) addFiles([...e.dataTransfer.files]); });
+  $('#btnReset').onclick = () => {
+    if (!confirm('Remove all loaded sales data from this page (and from browser storage)?')) return;
+    all = []; files = []; try { localStorage.removeItem(STORE); } catch {}
+    $('#app').classList.add('hidden'); drop.classList.remove('hidden');
+    $('#btnAdd').classList.add('hidden'); $('#btnReset').classList.add('hidden'); $('#hdrMeta').textContent = ''; msg('');
+  };
+
+  async function addFiles(list) {
+    const errs = []; const seen = new Set(all.map(r => r.key)); let added = 0, dup = 0;
+    for (const f of list) {
+      try {
+        const data = JSON.parse((await f.text()).replace(/^\uFEFF/, '').trim());
+        const recs = findRecords(data);
+        if (!recs || !recs.length) throw new Error('no list of sales records found');
+        let a = 0;
+        for (const r of recs) { const n = normalize(r); if (seen.has(n.key)) { dup++; continue; } seen.add(n.key); all.push(n); a++; }
+        if (a) files.push(`${f.name} (+${a})`); added += a;
+      } catch (e) { errs.push(`${f.name}: ${e.message}`); }
+    }
+    save();
+    const parts = [];
+    if (added || dup) parts.push(`Added ${added} invoice line(s)${dup ? `, skipped ${dup} duplicate line(s) already loaded` : ''}.`);
+    if (errs.length) parts.push('Could not read: ' + errs.join('; '));
+    msg(parts.join(' '), !errs.length);
+    if (all.length) start();
+  }
+  function save() { try { localStorage.setItem(STORE, JSON.stringify({ files, all })); } catch { /* storage full: data still works for this session */ } }
+  function restore() {
+    try { const s = JSON.parse(localStorage.getItem(STORE) || 'null');
+      if (s && Array.isArray(s.all) && s.all.length) { all = s.all; files = s.files || [];
+        msg(`Restored ${all.length} invoice lines from your last session (${files.join(', ')}). Use “Clear loaded data” to start fresh.`, true); start(); } } catch {}
+  }
+  function msg(m, info) { const e = $('#error'); e.textContent = m; e.classList.toggle('hidden', !m); e.classList.toggle('info', !!info); }
+
+  function start() {
+    drop.classList.add('hidden'); $('#app').classList.remove('hidden');
+    $('#btnAdd').classList.remove('hidden'); $('#btnReset').classList.remove('hidden');
+    const dates = [...new Set(all.map(r => r.dk))].sort();
+    $('#hdrMeta').textContent = `${all.length} lines · ${dayLbl(dates[0])} – ${dayLbl(dates[dates.length - 1])} ${dates[0]?.slice(0, 4) || ''} · ${files.length} file(s)`;
+    const opt = (sel, pairs, allLbl) => { sel.innerHTML = `<option value="">${allLbl}</option>` + pairs.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join(''); };
+    opt($('#fFrom'), dates.map(d => [d, dayLong(d)]), 'Start');
+    opt($('#fTo'), dates.map(d => [d, dayLong(d)]), 'End');
+    const rets = new Map(); all.forEach(r => rets.has(r.rc) || rets.set(r.rc, r.rn));
+    opt($('#fRet'), [...rets].sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => [c, `${n} (${c})`]), 'All retailers');
+    opt($('#fCat'), [...new Set(all.map(r => r.cat))].sort().map(c => [c, c]), 'All categories');
+    const skus = new Map(); all.forEach(r => skus.has(r.sku) || skus.set(r.sku, r.desc));
+    opt($('#fSku'), [...skus].sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => [c, `${n} (${c})`]), 'All SKUs');
+    const types = {}; all.forEach(r => types[r.type || '(blank)'] = (types[r.type || '(blank)'] || 0) + 1);
+    $('#note').innerHTML = `<b>Field mapping:</b> Pre-tax sales = <code>TOTAL</code> (Qty × Rate); GST = CGST + SGST + IGST + UTGST + Cess values;
+      Incl. GST = <code>TOTAL_VALUE</code> per line; invoice value additionally adds <code>ROUND_OFF</code> + <code>TCS_VALUE</code>.
+      <b>Categories</b> are guessed from product-name keywords — unmatched products show as “Other”.
+      <b>Document types loaded:</b> ${Object.entries(types).map(([k, v]) => `${esc(k)} (${v} lines)`).join(', ')} — all are counted as sales.`;
+    syncControls(); render();
+  }
+
+  // ---------- filters ----------
+  const FILTERS = { from: '#fFrom', to: '#fTo', ret: '#fRet', cat: '#fCat', sku: '#fSku' };
+  for (const [k, sel] of Object.entries(FILTERS)) $(sel).onchange = e => { state[k] = e.target.value; render(); };
+  $('#q').oninput = e => { state.q = e.target.value; render(); };
+  $('#measure').onclick = e => { const b = e.target.closest('button'); if (!b) return; state.measure = b.dataset.m; syncControls(); render(); };
+  $('#btnClear').onclick = () => { Object.keys(FILTERS).forEach(k => state[k] = ''); state.q = ''; syncControls(); render(); };
+  $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; state.tab = b.dataset.tab; render(); };
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-f]'); if (!b) return;
+    e.stopPropagation(); setF(b.dataset.f, b.dataset.v, b.dataset.tab);
+  });
+  function setF(f, v, tab) {
+    if (f === 'day') { state.from = state.to = v; } else state[f] = v;
+    if (tab) state.tab = tab;
+    syncControls(); render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function syncControls() {
+    for (const [k, sel] of Object.entries(FILTERS)) { $(sel).value = state[k]; if ($(sel).value !== state[k]) state[k] = $(sel).value = ''; }
+    $('#q').value = state.q;
+    document.querySelectorAll('#measure button').forEach(b => b.classList.toggle('on', b.dataset.m === state.measure));
+  }
+  function filtered() {
+    const q = state.q.trim().toLowerCase();
+    return all.filter(r => (!state.from || r.dk >= state.from) && (!state.to || r.dk <= state.to) &&
+      (!state.ret || r.rc === state.ret) && (!state.cat || r.cat === state.cat) && (!state.sku || r.sku === state.sku) &&
+      (!q || `${r.doc} ${r.rn} ${r.rc} ${r.sku} ${r.desc} ${r.city} ${r.cat}`.toLowerCase().includes(q)));
+  }
+  function renderChips() {
+    const lbl = { from: 'From', to: 'To', ret: 'Retailer', cat: 'Category', sku: 'SKU' };
+    const c = Object.keys(FILTERS).filter(k => state[k]).map(k => {
+      const sel = $(FILTERS[k]); const t = sel.options[sel.selectedIndex]?.text || state[k];
+      return `<span class="chip">${lbl[k]}: ${esc(t)} <b data-f="${k}" data-v="" title="Remove">×</b></span>`; });
+    if (state.q) c.push(`<span class="chip">Search: “${esc(state.q)}” <b data-f="q" data-v="" title="Remove">×</b></span>`);
+    $('#chips').innerHTML = c.join('');
+  }
+
+  // ---------- aggregation ----------
+  function agg(rows, keyFn) {
+    const m = new Map();
+    for (const r of rows) {
+      const k = keyFn(r); let a = m.get(k);
+      if (!a) m.set(k, a = { key: k, first: r, qty: 0, net: 0, gross: 0, tax: 0, adj: 0, lines: 0, docs: new Set(), rets: new Set(), skus: new Set(), days: new Set(), firstDay: r.dk, lastDay: r.dk });
+      a.qty += r.qty; a.net += r.net; a.gross += r.gross; a.tax += r.tax; a.adj += r.adj; a.lines++;
+      a.docs.add(r.doc); a.rets.add(r.rc); a.skus.add(r.sku); a.days.add(r.dk);
+      if (r.dk < a.firstDay) a.firstDay = r.dk; if (r.dk > a.lastDay) a.lastDay = r.dk;
+    }
+    return [...m.values()];
+  }
+  const byMeasure = (a, b) => mv(b) - mv(a);
+  const aggTip = (a, title) => `<b>${title}</b><br>Units: ${inr0.format(a.qty)}<br>Pre-tax: ${money(a.net)}<br>Incl. GST: ${money(a.gross)}` +
+    `<br><span class="muted">${a.docs.size} invoice(s) · ${a.rets.size} retailer(s) · ${a.skus.size} SKU(s)</span>`;
+
+  // ---------- render ----------
+  function render() {
+    hideTip(); renderChips();
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
+    const rows = filtered();
+    renderCards(rows);
+    const v = $('#view');
+    if (!rows.length) { v.innerHTML = '<div class="box muted">No sales match the current filters.</div>'; return; }
+    ({ overview: viewOverview, skus: viewSkus, retailers: viewRetailers, matrix: viewMatrix, invoices: viewInvoices })[state.tab](v, rows);
+  }
+  let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(() => all.length && (state.tab === 'overview' || state.tab === 'matrix') && render(), 200); });
+
+  function renderCards(rows) {
+    let net = 0, tax = 0, gross = 0, adj = 0, qty = 0; const docs = new Set(), rets = new Set(), skus = new Set(), days = new Set();
+    for (const r of rows) { net += r.net; tax += r.tax; gross += r.gross; adj += r.adj; qty += r.qty; docs.add(r.doc); rets.add(r.rc); skus.add(r.sku); days.add(r.dk); }
+    const c = (k, v, s = '') => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
+    $('#cards').innerHTML = [
+      c('Sales (pre-tax)', money(net), days.size ? `${money(net / days.size)} / selling day` : ''),
+      c('GST', money(tax)),
+      c('Invoice value', money(gross + adj), 'incl. GST & round-off'),
+      c('Units sold', inr0.format(qty), days.size ? `${inr0.format(qty / days.size)} / selling day` : ''),
+      c('Invoices', docs.size, docs.size ? `${(rows.length / docs.size).toFixed(1)} lines / invoice` : ''),
+      c('Avg invoice (pre-tax)', docs.size ? money(net / docs.size) : '–', docs.size ? `${trim1(qty / docs.size)} units / invoice` : ''),
+      c('Active retailers', rets.size),
+      c('SKUs sold', skus.size),
+      c('Selling days', days.size),
+    ].join('');
+  }
+
+  // ---------- Overview ----------
+  function viewOverview(v, rows) {
+    const ml = M[state.measure].label;
+    v.innerHTML = `<div class="grid">
+      <div class="box wide"><h3>Daily ${ml.toLowerCase()} by category <span class="muted">· line = invoices per day · click a day to focus on it</span></h3><div id="cDaily"></div><div id="lgDaily" class="legend"></div></div>
+      <div class="box"><h3>Top 15 SKUs <span class="muted">by ${ml.toLowerCase()} · click to filter</span></h3><div id="cSku"></div></div>
+      <div class="box"><h3>Top 15 retailers <span class="muted">by ${ml.toLowerCase()} · click to filter</span></h3><div id="cRet"></div></div>
+      <div class="box"><h3>Category share <span class="muted">by ${ml.toLowerCase()}</span></h3><div id="cCat"></div></div>
+      <div class="box"><h3>Retailer concentration <span class="muted">(Pareto)</span></h3><div class="sub" id="paretoTxt"></div><div id="cPareto"></div></div>
+    </div>`;
+    if (!d3ok()) { v.querySelector('.grid').insertAdjacentHTML('beforebegin', '<div class="err">Charts need the d3 library from cdn.jsdelivr.net, which could not be loaded (offline?). Tables in the other tabs still work.</div>'); return; }
+    daily($('#cDaily'), $('#lgDaily'), rows);
+    const skus = agg(rows, r => r.sku).sort(byMeasure);
+    hbar($('#cSku'), skus.slice(0, 15).map(a => ({ k: a.key, label: a.first.desc, v: mv(a), a, color: CATCOL[a.first.cat] })),
+      { tip: d => aggTip(d.a, `${esc(d.a.first.desc)} <span class="muted">${esc(d.k)} · ${esc(d.a.first.cat)}</span>`), click: d => setF('sku', d.k) });
+    const rets = agg(rows, r => r.rc).sort(byMeasure);
+    hbar($('#cRet'), rets.slice(0, 15).map(a => ({ k: a.key, label: a.first.rn, v: mv(a), a })),
+      { tip: d => aggTip(d.a, `${esc(d.a.first.rn)} <span class="muted">${esc(d.k)} · ${esc(d.a.first.city)}</span>`), click: d => setF('ret', d.k) });
+    donut($('#cCat'), agg(rows, r => r.cat).sort(byMeasure));
+    pareto($('#cPareto'), $('#paretoTxt'), rets);
+  }
+
+  // ---------- tooltip ----------
+  const tip = $('#tip');
+  function showTip(e, html) { tip.innerHTML = html; tip.style.display = 'block'; moveTip(e); }
+  function moveTip(e) {
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = (e.clientX + 14 + w > innerWidth ? e.clientX - w - 14 : e.clientX + 14) + 'px';
+    tip.style.top = (e.clientY + 14 + h > innerHeight ? Math.max(4, e.clientY - h - 14) : e.clientY + 14) + 'px';
+  }
+  function hideTip() { tip.style.display = 'none'; }
+  const withTip = (sel, html) => sel.on('mouseenter', (e, d) => showTip(e, html(d))).on('mousemove', moveTip).on('mouseleave', hideTip);
+
+  // ---------- charts ----------
+  function hbar(el, items, o) {
+    el.innerHTML = '';
+    if (!items.length) { el.innerHTML = '<p class="muted">No data</p>'; return; }
+    const W = Math.max(320, el.clientWidth), rowH = 22, m = { t: 4, r: 78, b: 22, l: Math.min(250, Math.round(W * 0.42)) };
+    const H = items.length * rowH + m.t + m.b;
+    const svg = d3.select(el).append('svg').attr('width', W).attr('height', H);
+    const x = d3.scaleLinear().domain([0, d3.max(items, d => d.v) || 1]).nice().range([m.l, W - m.r]);
+    const y = d3.scaleBand().domain(items.map(d => d.k)).range([m.t, H - m.b]).padding(0.2);
+    svg.append('g').attr('class', 'grid').attr('transform', `translate(0,${H - m.b})`)
+      .call(d3.axisBottom(x).ticks(Math.max(2, (W - m.l - m.r) / 90)).tickSize(-(H - m.t - m.b)).tickFormat(''))
+      .call(g => g.select('.domain').remove());
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`)
+      .call(d3.axisBottom(x).ticks(Math.max(2, (W - m.l - m.r) / 90)).tickFormat(M[state.measure].axis));
+    const g = svg.append('g').selectAll('g').data(items).join('g').attr('class', o.click ? 'clk' : '');
+    g.append('rect').attr('x', 0).attr('y', d => y(d.k)).attr('width', W).attr('height', y.step()).attr('fill', 'transparent');
+    g.append('text').attr('x', m.l - 6).attr('y', d => y(d.k) + y.bandwidth() / 2).attr('dy', '.35em').attr('text-anchor', 'end')
+      .text(d => trunc(d.label, Math.floor(m.l / 6.3)));
+    g.append('rect').attr('x', m.l).attr('y', d => y(d.k)).attr('height', y.bandwidth()).attr('rx', 2)
+      .attr('width', d => Math.max(1, x(d.v) - m.l)).attr('fill', d => d.color || '#0b5cad');
+    g.append('text').attr('x', d => x(d.v) + 4).attr('y', d => y(d.k) + y.bandwidth() / 2).attr('dy', '.35em').text(d => mfmt(d.v));
+    withTip(g, o.tip);
+    if (o.click) g.on('click', (e, d) => o.click(d));
+  }
+
+  function daily(el, lg, rows) {
+    el.innerHTML = '';
+    const ds = rows.map(r => r.dk).sort();
+    const days = dayRange(ds[0], ds[ds.length - 1]);
+    const cats = agg(rows, r => r.cat).sort(byMeasure).map(a => a.key);
+    const byDay = new Map(days.map(d => [d, { dk: d, total: 0, docs: new Set(), qty: 0, net: 0, ...Object.fromEntries(cats.map(c => [c, 0])) }]));
+    for (const r of rows) { const o = byDay.get(r.dk); if (!o) continue; o[r.cat] += r[state.measure]; o.total += r[state.measure]; o.docs.add(r.doc); o.qty += r.qty; o.net += r.net; }
+    const data = [...byDay.values()];
+    const W = Math.max(400, el.clientWidth), H = 300, m = { t: 12, r: 46, b: 40, l: 64 };
+    const svg = d3.select(el).append('svg').attr('width', W).attr('height', H);
+    const x = d3.scaleBand().domain(days).range([m.l, W - m.r]).padding(0.18);
+    const y = d3.scaleLinear().domain([0, d3.max(data, d => d.total) || 1]).nice().range([H - m.b, m.t]);
+    const y2 = d3.scaleLinear().domain([0, d3.max(data, d => d.docs.size) || 1]).nice().range([H - m.b, m.t]);
+    svg.append('g').attr('class', 'grid').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickSize(-(W - m.l - m.r)).tickFormat('')).call(g => g.select('.domain').remove());
+    const every = Math.ceil(days.length / Math.max(1, (W - m.l - m.r) / 62));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`)
+      .call(d3.axisBottom(x).tickValues(days.filter((d, i) => i % every === 0)).tickFormat(dayLbl))
+      .call(g => g.selectAll('.tick').append('text').attr('y', 26).style('fill', '#9aa2b1')
+        .text(d => isIso(d) ? dObj(d).toLocaleDateString('en-IN', { weekday: 'short' }) : ''));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickFormat(M[state.measure].axis));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(${W - m.r},0)`).call(d3.axisRight(y2).ticks(5).tickFormat(d3.format('d')));
+    const series = d3.stack().keys(cats)(data);
+    svg.append('g').selectAll('g').data(series).join('g').attr('fill', s => CATCOL[s.key])
+      .selectAll('rect').data(s => s).join('rect')
+      .attr('x', d => x(d.data.dk)).attr('width', x.bandwidth()).attr('y', d => y(d[1])).attr('height', d => Math.max(0, y(d[0]) - y(d[1])));
+    const line = d3.line().x(d => x(d.dk) + x.bandwidth() / 2).y(d => y2(d.docs.size));
+    svg.append('path').datum(data).attr('fill', 'none').attr('stroke', '#1d2433').attr('stroke-width', 1.5).attr('stroke-dasharray', '4 3').attr('d', line);
+    svg.append('g').selectAll('circle').data(data).join('circle').attr('r', 3).attr('fill', '#1d2433')
+      .attr('cx', d => x(d.dk) + x.bandwidth() / 2).attr('cy', d => y2(d.docs.size));
+    const hit = svg.append('g').selectAll('rect').data(data).join('rect').attr('class', 'clk')
+      .attr('x', d => x(d.dk) - x.step() * x.paddingInner() / 2).attr('width', x.step()).attr('y', m.t).attr('height', H - m.t - m.b).attr('fill', 'transparent');
+    withTip(hit, d => `<b>${dayLong(d.dk)}</b><br>${M[state.measure].label}: ${mfmt(d.total)}<br>Invoices: ${d.docs.size}` +
+      (state.measure === 'qty' ? `<br>Pre-tax: ${money(d.net)}` : `<br>Units: ${inr0.format(d.qty)}`) +
+      cats.filter(c => d[c]).map(c => `<br><span style="color:${CATCOL[c]}">■</span> ${esc(c)}: ${mfmt(d[c])}`).join(''));
+    hit.on('click', (e, d) => d.docs.size && setF('day', d.dk));
+    lg.innerHTML = cats.map(c => `<span data-f="cat" data-v="${esc(c)}" title="Filter to ${esc(c)}"><i style="background:${CATCOL[c]}"></i>${esc(c)}</span>`).join('') +
+      '<span class="muted" style="cursor:default">┄● invoices (right axis)</span>';
+  }
+
+  function donut(el, cats) {
+    el.innerHTML = '';
+    const total = d3.sum(cats, mv) || 1;
+    const S = Math.min(240, Math.max(160, el.clientWidth * 0.42)), r = S / 2;
+    const wrap = d3.select(el).append('div').attr('class', 'donutwrap');
+    const svg = wrap.append('svg').attr('width', S).attr('height', S).append('g').attr('transform', `translate(${r},${r})`);
+    const arcs = d3.pie().value(mv).sort(null)(cats);
+    const arc = d3.arc().innerRadius(r * 0.56).outerRadius(r - 2).padAngle(0.01);
+    const p = svg.selectAll('path').data(arcs).join('path').attr('class', 'clk').attr('d', arc).attr('fill', d => CATCOL[d.data.key]);
+    withTip(p, d => aggTip(d.data, `${esc(d.data.key)} — ${pct(mv(d.data) / total)}`));
+    p.on('click', (e, d) => setF('cat', d.data.key));
+    svg.append('text').attr('text-anchor', 'middle').attr('dy', '-0.2em').style('font-size', '15px').style('font-weight', 600).text(M[state.measure].axis(total));
+    svg.append('text').attr('text-anchor', 'middle').attr('dy', '1.2em').style('fill', '#6b7385').text(M[state.measure].label);
+    wrap.append('div').attr('class', 'legend').html(cats.map(a =>
+      `<span data-f="cat" data-v="${esc(a.key)}"><span><i style="background:${CATCOL[a.key]}"></i> ${esc(a.key)}</span><span class="muted">${mfmt(mv(a))} · ${pct(mv(a) / total)}</span></span>`).join(''));
+  }
+
+  function pareto(el, txt, rets) {
+    el.innerHTML = '';
+    const total = d3.sum(rets, mv) || 1; let cum = 0;
+    const data = rets.map((a, i) => ({ i: i + 1, a, v: mv(a), cum: (cum += mv(a)) / total }));
+    const n80 = (data.find(d => d.cum >= 0.8 - 1e-9) || data[data.length - 1])?.i || 0;
+    const top5 = data.slice(0, 5).reduce((s, d) => s + d.v, 0) / total;
+    txt.innerHTML = `<b>${n80}</b> of ${data.length} retailers (${pct(n80 / (data.length || 1))}) make 80% of ${M[state.measure].label.toLowerCase()}. Top 5 retailers = <b>${pct(top5)}</b>.`;
+    const W = Math.max(320, el.clientWidth), H = 240, m = { t: 10, r: 40, b: 28, l: 56 };
+    const svg = d3.select(el).append('svg').attr('width', W).attr('height', H);
+    const x = d3.scaleBand().domain(data.map(d => d.i)).range([m.l, W - m.r]).padding(0.12);
+    const y = d3.scaleLinear().domain([0, d3.max(data, d => d.v) || 1]).nice().range([H - m.b, m.t]);
+    const y2 = d3.scaleLinear().domain([0, 1]).range([H - m.b, m.t]);
+    const every = Math.ceil(data.length / Math.max(1, (W - m.l - m.r) / 28));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).tickValues(data.map(d => d.i).filter(i => (i - 1) % every === 0)));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4).tickFormat(M[state.measure].axis));
+    svg.append('g').attr('class', 'axis').attr('transform', `translate(${W - m.r},0)`).call(d3.axisRight(y2).ticks(4).tickFormat(d3.format('.0%')));
+    svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y2(0.8)).attr('y2', y2(0.8)).attr('stroke', '#e15759').attr('stroke-dasharray', '3 3');
+    const b = svg.append('g').selectAll('rect').data(data).join('rect').attr('class', 'clk')
+      .attr('x', d => x(d.i)).attr('width', x.bandwidth()).attr('y', d => y(d.v)).attr('height', d => y(0) - y(d.v)).attr('fill', '#0b5cad').attr('opacity', 0.75);
+    withTip(b, d => aggTip(d.a, `#${d.i} ${esc(d.a.first.rn)}`) + `<br>Cumulative: ${pct(d.cum)}`);
+    b.on('click', (e, d) => setF('ret', d.a.key));
+    svg.append('path').datum(data).attr('fill', 'none').attr('stroke', '#e15759').attr('stroke-width', 2)
+      .attr('d', d3.line().x(d => x(d.i) + x.bandwidth() / 2).y(d => y2(d.cum)));
+  }
+
+  function heatmap(el, rows) {
+    el.innerHTML = '';
+    const nR = +state.hmR || Infinity, nS = +state.hmS || Infinity;
+    const rets = agg(rows, r => r.rc).sort(byMeasure).slice(0, nR);
+    const skus = agg(rows, r => r.sku).sort(byMeasure).slice(0, nS);
+    const rs = new Set(rets.map(a => a.key)), ss = new Set(skus.map(a => a.key));
+    const cells = agg(rows.filter(r => rs.has(r.rc) && ss.has(r.sku)), r => r.rc + '\u0001' + r.sku);
+    const maxV = d3.max(cells, mv) || 1;
+    const m = { t: 170, r: 10, b: 10, l: 210 };
+    const avail = Math.max(300, el.clientWidth) - m.l - m.r;
+    const cw = Math.max(16, Math.min(34, Math.floor(avail / skus.length))), ch = 20;
+    const W = m.l + cw * skus.length + m.r, H = m.t + ch * rets.length + m.b;
+    const svg = d3.select(el).append('svg').attr('width', W).attr('height', H);
+    const x = d3.scaleBand().domain(skus.map(a => a.key)).range([m.l, m.l + cw * skus.length]);
+    const y = d3.scaleBand().domain(rets.map(a => a.key)).range([m.t, m.t + ch * rets.length]);
+    const color = d3.scaleSequentialSqrt(d3.interpolateBlues).domain([0, maxV]);
+    svg.append('g').selectAll('text').data(skus).join('text').attr('class', 'clk')
+      .attr('transform', a => `translate(${x(a.key) + cw / 2 + 3},${m.t - 6}) rotate(-60)`).text(a => trunc(a.first.desc, 30))
+      .on('click', (e, a) => setF('sku', a.key, 'retailers')).append('title').text(a => `${a.first.desc} (${a.key}) — click to see retailers for this SKU`);
+    svg.append('g').selectAll('text').data(rets).join('text').attr('class', 'clk')
+      .attr('x', m.l - 6).attr('y', a => y(a.key) + ch / 2).attr('dy', '.35em').attr('text-anchor', 'end').text(a => trunc(a.first.rn, 32))
+      .on('click', (e, a) => setF('ret', a.key, 'skus')).append('title').text(a => `${a.first.rn} (${a.key}) — click to see this retailer's SKUs`);
+    svg.append('g').selectAll('rect').data([...rets.flatMap(r => skus.map(s => [r.key, s.key]))]).join('rect')
+      .attr('x', d => x(d[1]) + 0.5).attr('y', d => y(d[0]) + 0.5).attr('width', cw - 1).attr('height', ch - 1).attr('fill', '#f7f8fa');
+    const cg = svg.append('g').selectAll('g').data(cells).join('g').attr('class', 'clk');
+    cg.append('rect').attr('x', a => x(a.first.sku) + 0.5).attr('y', a => y(a.first.rc) + 0.5).attr('width', cw - 1).attr('height', ch - 1).attr('fill', a => color(mv(a)));
+    if (cw >= 22) cg.append('text').attr('x', a => x(a.first.sku) + cw / 2).attr('y', a => y(a.first.rc) + ch / 2).attr('dy', '.35em').attr('text-anchor', 'middle')
+      .style('font-size', '9px').style('pointer-events', 'none').style('fill', a => mv(a) / maxV > 0.35 ? '#fff' : '#1d2433')
+      .text(a => state.measure === 'qty' ? inr0.format(a.qty) : compactINR(mv(a)).slice(1));
+    withTip(cg, a => `<b>${esc(a.first.rn)}</b><br>${esc(a.first.desc)} <span class="muted">${esc(a.first.sku)}</span><br>Units: ${inr0.format(a.qty)}<br>Pre-tax: ${money(a.net)}<br>Incl. GST: ${money(a.gross)}<br><span class="muted">${a.docs.size} invoice(s) · last ${dayLong(a.lastDay)}</span>`);
+    cg.on('click', (e, a) => setF('ret', a.first.rc, 'skus'));
+  }
+
+  // ---------- tables ----------
+  const C = {
+    qty: { k: 'qty', label: 'Units', num: true, get: a => a.qty, fmt: v => inr0.format(v), sum: true },
+    net: { k: 'net', label: 'Pre-tax ₹', num: true, get: a => a.net, fmt: money, sum: true },
+    gross: { k: 'gross', label: 'Incl. GST ₹', num: true, get: a => a.gross, fmt: money, sum: true },
+    docs: { k: 'docs', label: 'Invoices', num: true, get: a => a.docs.size },
+    last: { k: 'last', label: 'Last sale', get: a => a.lastDay, fmt: dayLbl },
+  };
+  const share = total => ({ k: 'share', label: 'Share', num: true, get: a => mv(a) / total, csv: a => (mv(a) / total * 100).toFixed(2),
+    html: a => `${pct(mv(a) / total)}<span class="bar" style="width:${Math.round(mv(a) / total * 60)}px"></span>` });
+
+  function renderTable(host, id, cols, data, opt = {}) {
+    const s = sorts[id] || (sorts[id] = opt.sort || { k: state.measure, dir: -1 });
+    const col = cols.find(c => c.k === s.k) || cols[0];
+    const sorted = [...data].sort((a, b) => { const x = col.get(a), y = col.get(b);
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * s.dir; });
+    const open = openRows[id] || (openRows[id] = new Set());
+    const cell = (c, d) => c.html ? c.html(d) : esc(c.fmt ? c.fmt(c.get(d)) : c.get(d));
+    let h = `<div class="tbar"><span class="muted">${sorted.length} rows${opt.detail ? ' · click a row for its breakdown' : ''}</span><span style="flex:1"></span><button data-csv>Export CSV</button></div>
+      <div class="panel"><table><thead><tr>${cols.map(c => `<th data-k="${c.k}" class="${c.num ? 'num' : ''}">${esc(c.label)}${c.k === s.k ? `<span class="arr">${s.dir > 0 ? ' ▲' : ' ▼'}</span>` : ''}</th>`).join('')}</tr></thead><tbody>`;
+    for (const d of sorted) {
+      const isOpen = opt.detail && open.has(d.key);
+      h += `<tr class="${opt.detail ? 'exp' : ''}${isOpen ? ' open' : ''}" data-key="${esc(d.key)}">${cols.map(c => `<td class="${c.num ? 'num' : ''}">${cell(c, d)}</td>`).join('')}</tr>`;
+      if (isOpen) h += `<tr class="detail"><td colspan="${cols.length}">${opt.detail(d)}</td></tr>`;
+    }
+    h += '</tbody>';
+    if (cols.some(c => c.sum)) h += `<tfoot><tr>${cols.map((c, i) => `<td class="${c.num ? 'num' : ''}">${c.sum ? (c.fmt || String)(sorted.reduce((t, d) => t + c.get(d), 0)) : i === 0 ? 'Total' : ''}</td>`).join('')}</tr></tfoot>`;
+    host.innerHTML = h + '</table></div>';
+    const again = () => renderTable(host, id, cols, data, opt);
+    host.querySelectorAll('thead th').forEach(th => th.onclick = () => { const k = th.dataset.k;
+      sorts[id] = { k, dir: s.k === k ? -s.dir : (cols.find(c => c.k === k).num ? -1 : 1) }; again(); });
+    if (opt.detail) host.querySelectorAll('tbody tr.exp').forEach(tr => tr.onclick = e => {
+      if (e.target.closest('button,a')) return; const k = tr.dataset.key; open.has(k) ? open.delete(k) : open.add(k); again(); });
+    host.querySelector('[data-csv]').onclick = () => downloadCsv(id, cols, sorted);
+  }
+  function miniTable(cols, data) {
+    return `<table><thead><tr>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${esc(c.label)}</th>`).join('')}</tr></thead><tbody>` +
+      data.map(d => `<tr>${cols.map(c => `<td class="${c.num ? 'num' : ''}">${c.html ? c.html(d) : esc(c.fmt ? c.fmt(c.get(d)) : c.get(d))}</td>`).join('')}</tr>`).join('') + '</tbody></table>';
+  }
+  function downloadCsv(name, cols, data) {
+    const q = v => { const s = String(v ?? ''); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const csv = [cols.map(c => q(c.label)).join(','), ...data.map(d => cols.map(c => q(c.csv ? c.csv(d) : (c.num ? +(+c.get(d)).toFixed(2) : c.get(d)))).join(','))].join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' }));
+    a.download = `sales-${name}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // ---------- SKUs ----------
+  function viewSkus(v, rows) {
+    const ret = state.ret ? `<b>${esc(rows[0]?.rn)}</b>` : 'all retailers';
+    v.innerHTML = `<div class="box"><h3>SKU-wise sales <span class="muted">for ${ret}</span></h3><div id="t"></div></div>`;
+    const data = agg(rows, r => r.sku), total = data.reduce((t, a) => t + mv(a), 0) || 1;
+    const byRet = new Map(); for (const r of rows) (byRet.get(r.sku) || byRet.set(r.sku, []).get(r.sku)).push(r);
+    renderTable($('#t'), 'skus', [
+      { k: 'sku', label: 'SKU', get: a => a.key }, { k: 'desc', label: 'Product', get: a => a.first.desc },
+      { k: 'cat', label: 'Category', get: a => a.first.cat }, C.qty, C.net, C.gross,
+      { k: 'rate', label: 'Avg rate ₹', num: true, get: a => a.qty ? a.net / a.qty : 0, fmt: money2 },
+      { k: 'rets', label: 'Retailers', num: true, get: a => a.rets.size }, C.docs, share(total), C.last,
+    ], data, { detail: a => {
+      const sub = agg(byRet.get(a.key), r => r.rc), t = sub.reduce((s, x) => s + mv(x), 0) || 1;
+      return `<div class="tbar"><b>${esc(a.first.desc)}</b> <span class="muted">— by retailer</span><span style="flex:1"></span><button data-f="sku" data-v="${esc(a.key)}">Filter everything to this SKU</button></div>` +
+        miniTable([{ label: 'Retailer', get: x => `${x.first.rn} (${x.key})` }, { label: 'City', get: x => x.first.city }, C.qty, C.net, C.gross, C.docs, share(t), C.last], sub.sort(byMeasure));
+    } });
+  }
+
+  // ---------- Retailers ----------
+  function viewRetailers(v, rows) {
+    const sku = state.sku ? `<b>${esc(rows[0]?.desc)}</b>` : 'all SKUs';
+    v.innerHTML = `<div class="box"><h3>Retailer-wise sales <span class="muted">for ${sku}</span></h3><div id="t"></div></div>`;
+    const data = agg(rows, r => r.rc), total = data.reduce((t, a) => t + mv(a), 0) || 1;
+    const bySku = new Map(); for (const r of rows) (bySku.get(r.rc) || bySku.set(r.rc, []).get(r.rc)).push(r);
+    renderTable($('#t'), 'retailers', [
+      { k: 'rc', label: 'Code', get: a => a.key }, { k: 'rn', label: 'Retailer', get: a => a.first.rn },
+      { k: 'city', label: 'City', get: a => a.first.city }, { k: 'gst', label: 'GSTIN', get: a => a.first.gstin || '—' },
+      C.docs, C.qty, C.net, C.gross,
+      { k: 'avg', label: 'Avg invoice ₹', num: true, get: a => a.net / (a.docs.size || 1), fmt: money },
+      { k: 'skus', label: 'SKUs', num: true, get: a => a.skus.size },
+      { k: 'days', label: 'Buying days', num: true, get: a => a.days.size },
+      share(total), { k: 'first', label: 'First sale', get: a => a.firstDay, fmt: dayLbl }, C.last,
+    ], data, { detail: a => {
+      const sub = agg(bySku.get(a.key), r => r.sku), t = sub.reduce((s, x) => s + mv(x), 0) || 1;
+      return `<div class="tbar"><b>${esc(a.first.rn)}</b> <span class="muted">— SKUs bought</span><span style="flex:1"></span><button data-f="ret" data-v="${esc(a.key)}">Filter everything to this retailer</button></div>` +
+        miniTable([{ label: 'SKU', get: x => x.key }, { label: 'Product', get: x => x.first.desc }, { label: 'Category', get: x => x.first.cat }, C.qty, C.net, C.gross, C.docs, share(t), C.last], sub.sort(byMeasure));
+    } });
+  }
+
+  // ---------- Retailer × SKU ----------
+  function viewMatrix(v, rows) {
+    const ml = M[state.measure].label;
+    const o = (opts, sel) => opts.map(n => `<option value="${n}"${n === sel ? ' selected' : ''}>${n === '0' ? 'All' : n}</option>`).join('');
+    v.innerHTML = `<div class="box"><h3>Retailer × SKU heatmap <span class="muted">· coloured by ${ml.toLowerCase()} · hover for details · click a retailer/cell to see its SKUs</span></h3>
+        <div class="toolbar" style="margin-bottom:8px"><label>Top <select id="hmR">${o(['10', '25', '50', '100', '0'], state.hmR)}</select> retailers</label><label>× top <select id="hmS">${o(['10', '20', '30', '50', '100', '0'], state.hmS)}</select> SKUs</label></div>
+        <div id="cHeat" class="scrollx"></div></div>
+      <div class="box" style="margin-top:14px"><h3>Retailer-wise SKU sales <span class="muted">(every retailer × SKU combination)</span></h3><div id="t"></div></div>`;
+    $('#hmR').onchange = e => { state.hmR = e.target.value; render(); };
+    $('#hmS').onchange = e => { state.hmS = e.target.value; render(); };
+    if (d3ok()) heatmap($('#cHeat'), rows); else $('#cHeat').innerHTML = '<div class="err">Heatmap needs d3 from cdn.jsdelivr.net (offline?). The table below still works.</div>';
+    const data = agg(rows, r => r.rc + '\u0001' + r.sku);
+    renderTable($('#t'), 'pairs', [
+      { k: 'rn', label: 'Retailer', get: a => a.first.rn }, { k: 'rc', label: 'Code', get: a => a.first.rc },
+      { k: 'sku', label: 'SKU', get: a => a.first.sku }, { k: 'desc', label: 'Product', get: a => a.first.desc },
+      { k: 'cat', label: 'Category', get: a => a.first.cat }, C.qty, C.net, C.gross, C.docs, C.last,
+    ], data, { sort: { k: 'rn', dir: 1 } });
+  }
+
+  // ---------- Invoices ----------
+  function viewInvoices(v, rows) {
+    v.innerHTML = `<div class="box"><h3>Invoices</h3><div id="t"></div></div>`;
+    const data = agg(rows, r => r.doc), lines = new Map();
+    for (const r of rows) (lines.get(r.doc) || lines.set(r.doc, []).get(r.doc)).push(r);
+    renderTable($('#t'), 'invoices', [
+      { k: 'doc', label: 'Invoice', get: a => a.key }, { k: 'dk', label: 'Date', get: a => a.firstDay, fmt: dayLong },
+      { k: 'rn', label: 'Retailer', get: a => a.first.rn }, { k: 'city', label: 'City', get: a => a.first.city },
+      { k: 'lines', label: 'Lines', num: true, get: a => a.lines }, C.qty, C.net,
+      { k: 'tax', label: 'GST ₹', num: true, get: a => a.tax, fmt: money, sum: true },
+      { k: 'val', label: 'Invoice value ₹', num: true, get: a => a.gross + a.adj, fmt: money2, sum: true },
+    ], data, { sort: { k: 'dk', dir: -1 }, detail: a => miniTable([
+      { label: 'SKU', get: r => r.sku }, { label: 'Product', get: r => r.desc }, { label: 'Category', get: r => r.cat },
+      { label: 'Qty', num: true, get: r => r.qty, fmt: v => inr0.format(v) }, { label: 'Rate ₹', num: true, get: r => r.rate, fmt: money2 },
+      { label: 'Pre-tax ₹', num: true, get: r => r.net, fmt: money2 }, { label: 'GST ₹', num: true, get: r => r.tax, fmt: money2 },
+      { label: 'Line total ₹', num: true, get: r => r.gross, fmt: money2 }], lines.get(a.key)) +
+      (state.ret || state.sku || state.cat || state.q ? '<p class="muted">Only lines matching the current filters are shown.</p>' : '') });
+  }
+
+  restore();
+})();
+</script>
+</body>
+</html>
